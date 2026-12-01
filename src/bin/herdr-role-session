@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Open a fresh interactive role session without submitting a user turn."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shlex
+import sys
+import uuid
+
+from herdr_local import CONFIG, NODE, CLAUDE, CODEX, FRESH
+
+ROLES = {'main', 'code', 'planner', 'architect', 'reviewer'}
+
+
+def build_command(role, task=None, resume=None, model=None, effort=None, conversation=None):
+    if role not in ROLES:
+        raise ValueError('Unknown role')
+    root = CONFIG
+    path = root / 'herdr-core' / 'templates' / f'{role}.md'
+    if (model or effort) and (role != 'main' or resume or task is not None or not model):
+        raise ValueError('임시 모델은 새 메인 세션에서 선택하세요.')
+    if (resume == 'agy') != bool(conversation):
+        raise ValueError('이어갈 agy 대화를 선택하세요.')
+    text = path.read_text(encoding='utf-8')
+    if model:
+        import runpy
+        rewrite = runpy.run_path(str(Path(__file__).with_name('herdr-role-models')))['rewritten']
+        text = rewrite(role, text, model, effort or 'default')
+    lines = text.splitlines()
+    if not lines or lines[0] != '---':
+        raise ValueError(f'Invalid template: {path}')
+    end = lines.index('---', 1)
+    fields = dict(line.split(':', 1) for line in lines[1:end] if ':' in line)
+    argv = shlex.split(fields['command'].strip())
+    instructions = '\n'.join(lines[end + 1:]).strip()
+    if resume:
+        if role != 'main' or task is not None or resume not in ('claude', 'codex', 'agy'):
+            raise ValueError('Only a main session without an initial task can resume')
+        argv = [CLAUDE] if resume == 'claude' else [CODEX, 'resume', *FRESH]
+        if resume == 'agy':
+            from herdr_agy import executable
+            argv = [executable(), '--conversation', str(uuid.UUID(conversation))]
+        instructions += '\n이 대화를 Herdr 메인으로 이어간다. 새 위임은 현재 터미널에서 시작하고 이전 대화의 터미널 주소는 재사용 전에 확인한다.'
+    elif task is None:
+        instructions += '\n\n현재는 역할 세션만 열렸습니다. 사용자가 실제 작업을 입력하기 전에는 작업, 조사, 위임을 시작하지 마세요.'
+    if not argv or not os.access(argv[0], os.X_OK):
+        raise ValueError('The role executable is missing or not executable')
+    if not resume and any(x in argv for x in ('resume', 'fork', '--resume', '--continue', '-r')):
+        raise ValueError('Role buttons must open a fresh session')
+    provider = Path(argv[0]).name
+    if role == 'main':
+        instructions += '\n자식이 결과 문서 경로를 회신하면 해당 파일을 원본으로 삼는다. 검토에 필요한 부분을 읽고 그대로 채택할 때는 파일 복사로 반영한다. 전문을 다시 생성하지 않는다.'
+    elif task is not None and provider == 'agy':
+        instructions += '\n문서 산출물은 agy의 아티팩트에 저장하고 실제 파일의 절대 경로와 핵심 결론을 부모에게 report한다.'
+    elif task is not None:
+        instructions += '\n문서 자체가 산출물인 경우 herdr_document의 save_document 도구에 최종 Markdown 전문을 한 번만 전달한다. 반환된 절대 경로와 핵심 변경·열린 결정만 부모에게 report하고 본문은 회신에 반복하지 않는다. 부모에게 채택 시 파일 복사 또는 필요한 부분만 수정하도록 알린다. 권한 또는 저장 오류는 차단 사유로 보고한다. 짧은 의견은 파일 없이 회신한다.'
+        server = {'command': NODE, 'args': [str(Path.home()/'.local/bin/herdr-document.cjs')]}
+        if provider == 'claude':
+            argv[1:1] = ['--mcp-config', json.dumps({'mcpServers': {'herdr_document': server}})]
+        elif provider == 'codex':
+            for key, value in server.items():
+                argv.extend(['-c', 'mcp_servers.herdr_document.' + key + '=' + json.dumps(value)])
+    if provider == 'claude':
+        argv += ['--append-system-prompt', instructions]
+        if resume:
+            import subprocess
+            # Older Claude versions predate system-prompt snapshots.
+            help_text = subprocess.check_output([argv[0], '--help'], text=True, timeout=15)
+            if '--system-prompt-snapshot' in help_text:
+                argv += ['--system-prompt-snapshot', 'off']
+            argv.append('--resume')
+        else:
+            argv += ['--session-id', str(uuid.uuid4())]
+    elif provider == 'agy':
+        from herdr_agy import agent_args
+        argv += agent_args(role, instructions, task)
+    elif provider == 'codex':
+        # Preserve any user-level extra instructions when adding this role.
+        import tomllib
+        config_home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+        base = config_home / 'config.toml'
+        existing = tomllib.loads(base.read_text()).get('developer_instructions', '') if base.exists() else ''
+        combined = '\n\n'.join(x for x in (existing, instructions) if x)
+        argv += ['-c', 'developer_instructions=' + json.dumps(combined, ensure_ascii=False)]
+    else:
+        raise ValueError('Role command must use Claude Code or Codex')
+    if task is not None:
+        argv.append(task)
+    return argv
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--check', action='store_true')
+    parser.add_argument('--task', help='Initial task from a parent session; omitted for a blank conversation')
+    parser.add_argument('role', choices=sorted(ROLES))
+    parser.add_argument('--resume', choices=['claude', 'codex', 'agy'])
+    parser.add_argument('--conversation')
+    parser.add_argument('--model')
+    parser.add_argument('--effort')
+    parser.add_argument('--agy-list', action='store_true')
+    args = parser.parse_args()
+    try:
+        if args.agy_list:
+            from herdr_agy import executable
+            import subprocess
+            sys.exit(subprocess.call([executable(), 'conversations', 'list', '--sort', 'age', '--limit', '0']))
+        argv = build_command(args.role, args.task, args.resume, args.model, args.effort, args.conversation)
+        if args.check:
+            if args.resume:
+                print(json.dumps({'ok': True, 'role': args.role, 'resume': args.resume, 'fresh_session': False}))
+                return
+            model_flag = '--model' if '--model' in argv else '-m'
+            print(json.dumps({'ok': True, 'role': args.role, 'model': argv[argv.index(model_flag) + 1], 'fresh_session': True}))
+            return
+        os.execv(argv[0], argv)
+    except (OSError, ValueError, KeyError) as error:
+        print(f'Herdr role session: {error}', file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()

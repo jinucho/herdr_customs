@@ -1,0 +1,70 @@
+# Herdr Customs
+
+Herdr에서 Claude Code, Codex, agy를 함께 쓰기 위한 개인 커스텀 설정입니다. macOS와 Windows + WSL을 지원합니다.
+
+## 다른 장치에서 설치
+
+Herdr 데스크톱 앱과 코어(`hc`), Python 3.11 이상, `node:sqlite`를 지원하는 Node.js, Claude Code와 Codex CLI를 설치하고 Herdr를 한 번 엽니다. agy 역할이나 agy Resume를 쓸 환경에는 agy CLI도 설치합니다.
+
+```sh
+git clone https://github.com/jinucho/herdr_customs.git
+cd herdr_customs
+git switch --detach v1.0.0
+```
+
+| 장치 | 미리보기 | 적용 |
+| --- | --- | --- |
+| macOS 터미널 | `python3 install.py --dry-run` | `python3 install.py` |
+| Windows PowerShell | `py -3 install.py --dry-run` | `py -3 install.py` |
+
+Windows에서는 기본 WSL 배포판으로 Ubuntu를 사용합니다. 다른 이름이면 두 명령에 `--wsl-distro 배포판이름`을 추가하세요. Herdr에 WSL 머신이 `wsl`이라는 이름으로 연결되어 있어야 합니다. WSL 안에는 Python, Node.js, hc, Claude Code와 Codex가 필요합니다. Windows 역할 실행을 위해 Windows 쪽에도 Node.js, hc, Claude Code와 Codex 실행 파일이 필요합니다. 설치 후 Herdr에서 `role-workspace` 레이아웃을 선택합니다.
+
+## 업데이트
+
+새 버전 태그를 받은 장치에서는 같은 저장소에서 아래 명령을 실행한 뒤 위의 **미리보기 → 적용**을 반복합니다. 아래의 태그 이름은 적용할 버전으로 바꿉니다.
+
+```sh
+git fetch origin --tags
+git switch --detach v1.0.0
+```
+
+다른 장치의 에이전트에게는 이렇게 요청하면 됩니다.
+
+> https://github.com/jinucho/herdr_customs 의 v1.0.0을 이 장치의 Herdr에 설치하거나 업데이트해줘. 기존 체크아웃이 있으면 재사용하고, README에 따라 미리보기·적용·검증까지 해줘. 현재 역할별 모델과 추론 레벨은 유지해줘.
+
+## 포함된 기능
+
+- 메인·구현·플래닝·아키텍처·리뷰 역할과 현재 터미널 경로에서 열리는 실행 버튼
+- 역할별 모델·추론 레벨 기본값, 최신 모델 조회, 메인 세션 한 번만 적용할 모델 선택
+- Claude Code·Codex·agy 메인 대화 이어가기와 위임 작업의 기존 세션 재사용·재개
+- 위임 문서 파일 전달과 Codex 위임 대화의 전용 저장소
+- CLI 사용 한도와 최근 7일 TPS 보고서, Claude 내부 서브에이전트 집계
+- Windows에서 WSL 홈으로 새 공간 또는 탭 열기
+
+이관 대상은 설정과 코드입니다. 다른 장치의 로그인, 기존 대화와 위임 작업, TPS DB는 해당 장치에 보관됩니다. Windows에서 새 Codex 위임을 처음 열 때 파일 링크 권한 오류가 발생하면 Windows 개발자 모드 또는 아래의 일회성 관리자 설정이 필요합니다. 기존 설정이 있는 PC는 만들어진 링크를 재사용합니다.
+
+## 소스와 로컬 설정
+
+| 경로 | 내용 |
+| --- | --- |
+| `prompts/` | 역할별 지침. 일반적인 프롬프트 패치는 여기를 수정합니다. |
+| `defaults/roles.json` | 새로 설치하는 역할의 모델과 CLI 기본 명령 |
+| `src/bin/` | 공유 역할 실행기, 위임·재개, 문서 저장, 한도·TPS 수집 |
+| `src/mods/`, `src/layouts/` | Mac UI와 공용 TPS 화면 |
+| `windows/` | Windows UI, WSL 연결 및 네이티브 CLI 실행 |
+
+기존 설치에서는 역할 템플릿의 명령 헤더를 보존하므로 모델과 추론 레벨 설정이 유지됩니다. 처음 관리 대상으로 등록할 때 기존 프롬프트를 유지하고, 이후 업데이트는 이전 배포본을 기준으로 로컬 편집과 새 프롬프트를 병합합니다. 같은 부분을 양쪽에서 바꾼 경우 설치기가 해당 역할을 알려줍니다.
+
+변경 파일은 각 환경의 `~/.local/state/herdr-role-backups/`에 백업합니다. WSL 백엔드와 Windows 데스크톱은 별도로 검증하므로 Windows 단계만 실패하면 원인을 해결한 뒤 같은 설치 명령을 다시 실행할 수 있습니다.
+
+### Windows의 위임용 파일 링크
+
+일반 사용자 권한으로 파일 심볼릭 링크 생성이 제한된 장치에서는 **같은 Windows 계정의 관리자 PowerShell**에서 다음 명령을 한 번 실행합니다.
+
+```powershell
+.\windows\link-codex-profile.ps1
+```
+
+이 스크립트는 해당 계정의 Codex 설정·로그인 파일을 가리키는 링크를 만듭니다. 이후 위임 세션은 일반 권한에서 실행합니다.
+
+Herdr 원본에서 파생된 파일의 출처와 배포 고지는 [THIRD_PARTY.md](THIRD_PARTY.md)에 있습니다.

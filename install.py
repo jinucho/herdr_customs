@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Install the Mac-native Herdr role workspace for the current user."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import re
+from datetime import datetime
+
+ROLES = ("main", "code", "planner", "architect", "reviewer")
+MODS = ("role-launcher", "role-model-settings", "tps-report")
+
+
+def executable(name):
+    for directory in [str(Path.home()/".local/bin"), *os.get_exec_path(),
+                      "/opt/homebrew/bin", "/usr/local/bin"]:
+        if sys.platform.startswith("linux") and re.match(r"^/mnt/[a-z]/", directory, re.I):
+            continue
+        path = Path(directory).absolute() / name
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    raise ValueError(f"{name} 실행 파일을 찾을 수 없습니다. 설치 후 터미널에서 {name} 명령이 실행되는지 확인하세요.")
+
+
+def atomic(dest, data, mode):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as f:
+        temp = Path(f.name)
+    try:
+        temp.write_bytes(data)
+        temp.chmod(mode)
+        temp.replace(dest)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def install(source, dry_run, backend=False):
+    if sys.version_info < (3, 11):
+        raise ValueError("Python 3.11 이상이 필요합니다.")
+    home = Path.home()
+    bin_dir = home / ".local/bin"
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config").absolute()
+    app = Path(os.environ.get("HERDR_APP_HOME") or config / "herdr-app").absolute()
+    if not backend and not (app / "mods/tabs/main.js").is_file():
+        raise ValueError(f"Herdr를 한 번 실행한 뒤 다시 시도하세요. 앱 설정 위치: {app}")
+    tools = {key: executable(key) for key in (("claude", "codex", "node", "hc") if backend else ("claude", "codex", "node", "hc", "herdr-app"))}
+    subprocess.run([tools["node"], "-e", "new (require('node:sqlite').DatabaseSync)(':memory:').close()"], check=True)
+    help_text = subprocess.check_output([tools["codex"], "--help"], text=True, timeout=20)
+    fresh = ["--no-daemon"] if "--no-daemon" in help_text else []
+    files = {}
+    def add(path, text, mode=0o644):
+        files[path] = (text.encode("utf8"), mode)
+
+    # LaunchServices may start Herdr with a shorter PATH than Terminal.
+    dirs = list(dict.fromkeys([str(bin_dir), *(str(Path(p).parent) for p in tools.values())]))
+    local = ["import os", "from pathlib import Path",
+             f"CONFIG = Path({str(config)!r})", f"FRESH = {fresh!r}",
+             f"os.environ['PATH'] = {os.pathsep.join(dirs)!r} + os.pathsep + os.environ.get('PATH', '')"]
+    for key in ("claude", "codex", "node", "hc"):
+        local.append(f"{key.upper()} = {tools[key]!r}")
+    add(bin_dir / "herdr_local.py", "\n".join(local)+"\n")
+    for name in ("herdr-role-session", "herdr-role-models", "herdr-codex-catalog",
+                 "herdr-quota", "herdr-delegate", "herdr-document.cjs"):
+        content = (source / "src/bin" / name).read_text(encoding="utf8")
+        if name != "herdr-document.cjs":
+            # /bin/sh trampoline also works with spaces in the Python path.
+            python = shlex.quote(sys.executable)
+            content = content.replace("#!/usr/bin/env python3", "#!/bin/sh\n'''exec' " + python + ' "$0" "$@"\n\' \'\'\'')
+            compile(content, name, "exec")
+        add(bin_dir / name, content, 0o755)
+
+    add(bin_dir / "herdr-work.cjs", (source / "src/bin/herdr-work.cjs").read_text(encoding="utf8"))
+    add(bin_dir / "herdr_agy.py", (source / "src/bin/herdr_agy.py").read_text(encoding="utf8"))
+    add(bin_dir / "herdr_effort.py", (source / "src/bin/herdr_effort.py").read_text(encoding="utf8"))
+    tps = home / ".local/share/herdr/tps/bin"
+    add(tps / "herdr-tps.cjs", (source / "src/bin/herdr-tps.cjs").read_text(encoding="utf8"))
+    add(tps / "agy-tps.cjs", (source / "src/bin/agy-tps.cjs").read_text(encoding="utf8"))
+    add(tps / "collect", "#!/bin/sh\nexec " + shlex.join([tools["node"], str(tps/"herdr-tps.cjs")]) + "\n", 0o755)
+    defaults = json.loads((source / "defaults/roles.json").read_text(encoding="utf8"))
+    for role in ROLES:
+        dest = config / "herdr-core/templates" / (role+".md")
+        base = home / ".local/state/herdr-customs/prompts" / (role+".md")
+        incoming = (source/"prompts"/(role+".md")).read_text(encoding="utf8").strip()+"\n"
+        if dest.exists():
+            header, body = split_template(dest.read_text(encoding="utf8"))
+            if base.exists():
+                body = merge_prompt(body, base.read_text(encoding="utf8"), incoming, role)
+            # First adoption retains an existing local prompt. Its next update is a three-way merge.
+        else:
+            settings = defaults[role]
+            command = settings["command"].replace("@FRESH@", " --no-daemon" if fresh else "")
+            for key in ("claude", "codex"):
+                command = command.replace("@"+key.upper()+"_CMD@", shlex.quote(tools[key]))
+            header = "---\ndescription: "+settings["description"]+"\ncommand: "+command+"\n---\n"
+            body = incoming
+        add(dest, header+body, dest.stat().st_mode & 0o777 if dest.exists() else 0o644)
+        add(base, incoming, 0o600)
+
+    for mod in (() if backend else MODS):
+        for name in ("main.js", "mod.json"):
+            code = (source / "src/mods" / mod / name).read_text(encoding="utf8")
+            for marker, value in (("@APP@", tools["herdr-app"]), ("@HC@", tools["hc"]), ("@BIN@", str(bin_dir)), ("@TPS@", str(tps/"collect"))):
+                code = code.replace(marker, json.dumps(value, ensure_ascii=False)[1:-1])
+            add(app / "mods" / mod / name, code)
+    layout = app / "layouts/role-workspace.json"
+    first_install = not layout.exists()
+    if not backend:
+        manage_layout(files, layout, source / "src/layouts/role-workspace.json")
+
+    def verify():
+        for role in ROLES:
+            subprocess.run([bin_dir / "herdr-role-session", "--check", role], check=True, timeout=30)
+        for provider in ("claude", "codex"):
+            subprocess.run([bin_dir/"herdr-role-session","--check","main","--resume",provider],check=True,timeout=30)
+        for role in ROLES[1:]:
+            subprocess.run([bin_dir/"herdr-delegate","--build-role-spec",role],stdout=subprocess.DEVNULL,check=True,timeout=30)
+        for mod in (() if backend else MODS):
+            subprocess.run([tools["herdr-app"], "check", app / "mods" / mod], check=True, timeout=45)
+
+    apply_files(files, dry_run, verify)
+    if not dry_run and not backend:
+        print("Herdr 통합 설치 완료.")
+        switch = [tools["herdr-app"], "do", "layout.switch", '{"name":"role-workspace"}']
+        if first_install:
+            try:
+                if subprocess.run(switch,capture_output=True,timeout=8).returncode == 0:
+                    return
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        print("역할 화면을 선택하려면 Herdr에서 역할 레이아웃을 열거나 다음 명령을 실행하세요.")
+        print(shlex.join(switch))
+
+
+def apply_files(files, dry_run, verify):
+    updates = {}
+    for dest, (data, mode) in files.items():
+        if dest.is_symlink() or (dest.exists() and not dest.is_file()):
+            raise ValueError(f"일반 파일이 아닌 대상이 있습니다: {dest}")
+        if not dest.exists() or dest.read_bytes() != data or (os.name != "nt" and dest.stat().st_mode & 0o777 != mode):
+            updates[dest] = (data, mode)
+    for dest in updates:
+        print(dest)
+    if dry_run:
+        print(f"미리보기 완료 · 변경 예정 {len(updates)}개")
+        return
+
+    backup = Path.home() / ".local/state/herdr-role-backups" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    originals = {}
+    completed = []
+    if updates:
+        backup.mkdir(parents=True, mode=0o700)
+        for i, dest in enumerate(updates):
+            original = None
+            if dest.exists():
+                original = backup / f"{i:02d}.bak"
+                shutil.copy2(dest, original)
+            originals[dest] = original
+        manifest = {str(p): str(v) if v else None for p, v in originals.items()}
+        (backup / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
+        print("백업:", backup)
+    try:
+        for dest, (data, mode) in updates.items():
+            atomic(dest, data, mode)
+            completed.append(dest)
+        verify()
+    except (Exception, KeyboardInterrupt):
+        for dest in reversed(completed):
+            original = originals[dest]
+            if original:
+                atomic(dest, original.read_bytes(), original.stat().st_mode & 0o777)
+            else:
+                dest.unlink(missing_ok=True)
+        raise
+
+
+def split_template(text):
+    match = re.match(r"\A(---\n.*?\n---\n)(.*)\Z", text, re.S)
+    if not match:
+        raise ValueError("Invalid local role template")
+    return match.groups()
+
+
+def merge_prompt(local, base, incoming, role):
+    if incoming == base or local == incoming:
+        return local
+    if local == base:
+        return incoming
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = [Path(tmp)/name for name in ("local", "base", "incoming")]
+        for path, content in zip(paths, (local,base,incoming)):
+            path.write_text(content, encoding="utf8")
+        result = subprocess.run(["git","merge-file","-p",*paths],capture_output=True)
+        if result.returncode:
+            raise ValueError(f"{role} 파일의 로컬 수정과 업데이트가 겹칩니다. 로컬 파일과 배포 소스를 병합한 후 다시 실행하세요.")
+        return result.stdout.decode("utf8")
+
+
+def manage_layout(files, target, source):
+    base = Path.home()/".local/state/herdr-customs/layouts"/target.name
+    incoming = source.read_text(encoding="utf8")
+    text = target.read_text(encoding="utf8") if target.exists() else incoming
+    if base.exists():
+        text = merge_prompt(text, base.read_text(encoding="utf8"), incoming, target.name)
+    json.loads(text)
+    files[target] = (text.encode("utf8"), 0o644)
+    files[base] = (incoming.encode("utf8"), 0o600)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Install or update Herdr customizations.")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--wsl-distro", default="Ubuntu")
+    parser.add_argument("--wsl-backend", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    try:
+        source = Path(__file__).resolve().parent
+        if os.name == "nt":
+            from windows.setup import install_windows
+            install_windows(source, args.wsl_distro, args.dry_run, apply_files, manage_layout)
+        elif sys.platform == "darwin" or args.wsl_backend:
+            install(source, args.dry_run, args.wsl_backend)
+        else:
+            raise ValueError("Windows + WSL에서는 Windows에서 install.py를 실행하세요.")
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        sys.exit(str(error))

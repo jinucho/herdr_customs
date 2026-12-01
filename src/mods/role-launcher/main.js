@@ -1,0 +1,251 @@
+import { View, div } from "gpui-kit";
+import { Button, Popover, h_flex, v_flex } from "gpui-base";
+import { spaces, focused, terminals, theme, exec, nextCommand, notify, openOverlay, shared, setShared } from "herdr";
+
+import { checking } from "herdr";
+const TPS_RUNNER = "@TPS@";
+const APP = "@APP@";
+const LAUNCHER = "@BIN@/herdr-role-session";
+const MODEL_TOOL = "@BIN@/herdr-role-models";
+const HC = "@HC@";
+const ROLES = [
+  { id: "main", label: "메인", model: "Opus 5.5", detail: "요구 정리 · 작업 배분 · 결과 통합" },
+  { id: "code", label: "구현", model: "Opus 5.5", detail: "코드 구현 · 테스트 · 수정" },
+  { id: "planner", label: "플래닝", model: "Fable 5.2", detail: "계획 모드 · 단계와 검증 기준" },
+  { id: "architect", label: "아키텍처", model: "GPT-6.2 Astra", detail: "읽기 전용 · 독립 설계 세션" },
+  { id: "reviewer", label: "리뷰", model: "GPT-6.2 Astra", detail: "읽기 전용 · 새 독립 리뷰 세션" },
+];
+
+function currentTarget() {
+  const f = focused();
+  const space = spaces().find(s => s.id === f?.space) ?? spaces().find(s => s.active);
+  if (!space || space.machine != null) return {error:"이 Mac의 작업 공간을 선택하세요."};
+  if (f?.space !== space.id || !f.terminal || f.terminal.includes("/")) return {error:"작업할 터미널을 먼저 선택하세요."};
+  const terminal = f.terminal;
+  const live = terminals().find(t=>t.address === f.terminal);
+  const folder = live?.foreground?.cwd || f.cwd || live?.cwd;
+  return { space, terminal, folder };
+}
+
+export default class RoleLauncher extends View {
+  init(_props, cx) {
+    this.pending = null;
+    this.message = "선택한 터미널의 현재 경로에서 새 역할 세션을 엽니다.";
+    this.error = false;
+    this.lastLaunch = 0;
+    this.quota = null;
+    if (!checking()) {
+      this.refreshTps(cx);
+      cx.timer.every(60000,cx=>this.refreshTps(cx));
+    }
+    this.refreshQuota(cx);
+    cx.timer.every(120000, cx => this.refreshQuota(cx));
+    cx.spawn(async cx => {
+      try {
+        const r = await exec(MODEL_TOOL, ["list"], {timeout:10000});
+        if(r.code === 0) setShared("role-launcher.models", JSON.parse(r.stdout));
+      } catch (_) { /* Settings provides a retry on startup failure. */ }
+      cx.notify();
+    });
+    // The palette and native buttons share the exact same launch path.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const name = await nextCommand();
+        if (name === "models") { this.openModels(); continue; }
+        if (name === "main-once") { this.openPicker("once"); continue; }
+        if (name === "main-agy-history") { this.openPicker("agy-history"); continue; }
+        if (name.startsWith("pick--")) {
+          const [,ticket,value,effort]=name.split("--");
+          const request=this.pickRequest;
+          if (request && ticket===request.ticket) {
+            this.pickRequest=null;
+            if(request.mode==="once") this.launch(ROLES[0],cx,null,request.target,["--model",value.replace(/_/g,"."),"--effort",effort]);
+            else this.launch(ROLES[0],cx,"agy",request.target,["--conversation",value]);
+          }
+          continue;
+        }
+        const role = ROLES.find(r => r.id === name);
+        if (role) this.launch(role, cx);
+      }
+    });
+  }
+
+  openModels() {
+    openOverlay({mod:"role-model-settings",kind:"dialog",width:620,height:510});
+  }
+
+
+  openPicker(mode) {
+    const target=currentTarget();
+    if(target.error) { notify({title:target.error,level:"error"}); return; }
+    const ticket=Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+    this.pickRequest={ticket,target,mode};
+    openOverlay({mod:"role-model-settings",kind:"dialog",width:600,height:mode==="once"?248:466,
+      props:{mode,ticket,windows:Boolean(target.windows)}});
+  }
+
+  refreshTps(cx) {
+    if (this.readingTps) return;
+    this.readingTps = true;
+    cx.spawn(async cx => {
+      const key = "herdr.turn-tps.Mac";
+      try {
+        const result = await exec(TPS_RUNNER, [], { timeout:45000 });
+        if (result.code !== 0) throw Error("수집 실패");
+        setShared(key, {...JSON.parse(result.stdout), at:Date.now(), error:false});
+      } catch (_) {
+        setShared(key, {...(shared(key) || {}), error:true});
+      } finally { this.readingTps = false; cx.notify(); }
+    });
+  }
+  refreshQuota(cx) {
+    if(this.readingQuota) return;
+    this.readingQuota = true;
+    cx.spawn(async cx => {
+      try {
+        const r = await exec("@BIN@/herdr-quota", [], {timeout:13000});
+        this.quota = r.code === 0 ? JSON.parse(r.stdout) : {};
+      } catch (_) {
+        this.quota = {};
+      } finally {
+        this.readingQuota = false;
+        cx.notify();
+      }
+    });
+  }
+
+  quotaLabel(name, t) {
+    const record = this.quota?.[name];
+    const now = Date.now()/1000;
+    const windows = (record?.windows || []).filter(w => w && (w.reset > now || (name === "agy" && !w.reset && now-record.at < 600)));
+    const stale = record?.at && now - record.at > 600;
+    const stamp = seconds => {
+      const d = new Date(seconds*1000);
+      return `${d.getMonth()+1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2,"0")}`;
+    };
+    const values = windows.map(w => `${w.label} ${w.left}%`).join(" · ");
+    const value = values ? values + (stale ? " (이전 기록)" : "") : this.quota ? "조회 불가" : "조회 중";
+    const detail = ["이 Mac 계정 잔여 한도", record?.at ? `확인 ${stamp(record.at)}` : "제공된 한도 정보가 없습니다.",
+      ...windows.filter(w=>w.reset).map(w => `${w.label} 갱신 예정 ${stamp(w.reset)}`), "클릭하여 다시 확인"].join("\n");
+    return Button.new(`quota-${name}`).h(26).px(6).text_size(11.5).text_color(t.foreground)
+      .tooltip(detail).hover(s=>s.bg(t.hover)).on_click((_e,cx)=>this.refreshQuota(cx))
+      .child(`${name} 잔여 · ${value}`);
+  }
+
+  modelInfo(role) {
+    return shared("role-launcher.models")?.roles?.find(r => r.id === role.id)
+      ?? {display:"모델 확인 중…",model:"모델 설정에서 확인"};
+  }
+
+  launch(role, cx, resume = null, origin = null, selectionArgs = []) {
+    if (this.pending || Date.now() - this.lastLaunch < 700) return;
+    const target = origin || currentTarget();
+    if (target.error) {
+      this.message = target.error; this.error = true; cx.notify(); return;
+    }
+    // Capture terminal identity before awaiting: a later tab/focus change must
+    // not redirect this launch. Query its actual working directory below.
+    const { space, terminal } = target;
+    const launchArgs = resume ? ["--resume",resume,...selectionArgs] : selectionArgs;
+    const label = resume ? "메인 이어가기 · "+({claude:"Claude Code",codex:"Codex",agy:"agy"}[resume]) : role.label;
+    this.pending = resume ? "resume-"+resume : role.id;
+    this.error = false;
+    this.message = `${label} 세션을 여는 중…`;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const source = await exec(HC, ["get", terminal, "--json"], {timeout:10000});
+        if(source.code !== 0) throw new Error("선택한 터미널의 현재 경로를 읽지 못했습니다. 터미널을 다시 선택하세요.");
+        const info = JSON.parse(source.stdout);
+        if(info.state !== "live") throw new Error("선택한 터미널이 종료되었습니다. 작업할 터미널을 다시 선택하세요.");
+        const folder = info.foreground?.cwd || info.cwd;
+        if(typeof folder !== "string" || !folder.startsWith("/")) throw new Error("현재 작업 경로를 확인할 수 없습니다. 쉘에서 작업 폴더로 이동한 뒤 다시 시도하세요.");
+        const check = await exec(LAUNCHER, ["--check", role.id, ...launchArgs], {cwd:folder, timeout:30000});
+        if (check.code !== 0) throw new Error(check.stderr.trim() || "역할 템플릿을 확인할 수 없습니다.");
+        if (!spaces().some(s => s.id === space.id)) throw new Error("작업 공간이 닫혔습니다. 터미널을 다시 선택하세요.");
+        const tabs = spaces().find(s => s.id === space.id)?.tabs ?? [];
+        let number = Number(localStorage.getItem(`count-${role.id}`) || 0) + 1;
+        while (tabs.some(t => t.name === `${label} ${number}`)) number++;
+        const result = await exec(APP, ["do", "tab.new", JSON.stringify({
+          name: `${label} ${number}`, space: space.id, folder,
+          argv: [LAUNCHER, role.id, ...launchArgs],
+        })], { timeout: 15000 });
+        if (result.code !== 0) throw new Error(result.stderr.trim() || result.stdout.trim() || "새 탭을 열지 못했습니다.");
+        const created = JSON.parse(result.stdout);
+        if (created.error || !created.terminal) throw new Error(created.error || "새 터미널 생성 결과를 확인할 수 없습니다.");
+        localStorage.setItem(`count-${role.id}`, String(number));
+        this.lastLaunch = Date.now();
+        this.message = resume && resume!=="agy" ? `${folder} · 기존 대화를 선택하세요.` : `${label} ${number} · ${folder}에서 새 세션을 열었습니다.`;
+      } catch (error) {
+        this.error = true;
+        this.message = String(error.message || error).slice(0, 250);
+        notify({ title: "역할 세션을 열지 못했습니다", body: this.message, level: "error" });
+      } finally {
+        this.pending = null;
+        cx.notify();
+      }
+    });
+  }
+
+  mainSplit(role, primary, disabled, t) {
+    const trigger = Button.new("main-resume-trigger").h(42).px(8).rounded_r(4)
+      .text_size(11.5).text_color(disabled ? t.dim : t.foreground).disabled(disabled)
+      .hover(s=>s.bg(t.hover)).focus(s=>s.border_color(t.accent))
+      .accessibility_label("메인 대화 이어가기").tooltip("이전 대화를 메인으로 이어가기").child("Resume ▾");
+    const menu = v_flex().w(148).p(4).gap(2).rounded(5).bg(t.popover).border_1().border_color(t.border)
+      .children([["claude","Claude Code"],["codex","Codex"],["agy","agy"]].map(([provider,name]) =>
+        Button.new("main-resume-"+provider).h(30).w_full().px(8).rounded(3)
+          .text_size(12).text_color(t.foreground).hover(s=>s.bg(t.hover))
+          .accessibility_label(name+" 대화 이어가기")
+          .on_click((_e,cx)=>{
+            this.resumeOpen = false;
+            cx.notify();
+            if(provider==="agy") this.openPicker("agy-history");
+            else this.launch(role,cx,provider);
+          }).child(name)));
+    return h_flex().flex_1().min_w(166).h(44).items_center().rounded(5).bg(t.surface).border_1().border_color(t.border)
+      .child(primary)
+      .child(Button.new("main-model-once").h(42).px(5).disabled(disabled).text_size(11.5).text_color(t.foreground)
+        .accessibility_label("이번 메인 세션 모델 선택").tooltip("이번 메인 세션의 모델과 추론 레벨 선택")
+        .hover(s=>s.bg(t.hover)).focus(s=>s.border_color(t.accent)).on_click(()=>this.openPicker("once")).child("모델 ▾"))
+      .child(div().w(1).h(26).flex_none().bg(t.border))
+      .child(Popover.new("main-resume-picker").anchor("bottom_left").open(Boolean(this.resumeOpen && !disabled))
+        .on_open_change((open,cx)=>{this.resumeOpen = open && !disabled; cx.notify();})
+        .trigger(trigger).content(menu));
+  }
+
+  render() {
+    const t = theme();
+    const target = currentTarget();
+    const disabled = Boolean(this.pending || target.error);
+    return v_flex().size_full().px(10).py(7).gap(6).bg(t.chrome).border_b(1).border_color(t.border)
+      .child(h_flex().gap(10).items_center()
+        .child(div().flex_none().text_size(12).font_semibold().text_color(t.foreground).child("새 역할 세션"))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted)
+          .tooltip(target.folder ?? target.error ?? "클릭 시 현재 경로 확인").child(target.folder ? `현재 경로 · ${target.folder}` : target.error ? "터미널 선택" : "현재 경로 확인 예정"))
+        .child(this.quotaLabel("Claude", t)).child(this.quotaLabel("Codex", t)).child(this.quotaLabel("agy", t))
+        .child(Button.new("turn-tps-open").h(26).px(8).text_size(11.5).text_color(t.foreground)
+          .hover(s=>s.bg(t.hover)).accessibility_label("턴 TPS 리포트 열기")
+          .on_click((_e,cx)=>{this.refreshTps(cx);openOverlay({mod:"tps-report",kind:"dialog",width:720,height:510});})
+          .child("TPS 리포트"))
+        .child(Button.new("role-model-settings-open").h(26).px(10).rounded(5).border_1().border_color(t.border)
+          .bg(t.surface).text_color(t.foreground).text_size(11.5).hover(s=>s.bg(t.hover)).focus(s=>s.border_color(t.accent))
+          .accessibility_label("역할별 모델 설정 열기").on_click(()=>this.openModels()).child("모델 설정")))
+      .child(h_flex().gap(8).children(ROLES.map(role => {
+        const main = role.id === "main";
+        const primary = Button.new(`role-${role.id}`).flex_1().min_w(0).h(main ? 42 : 44).px(6)
+          .when(main,b=>b.rounded_l(4)).when(!main,b=>b.rounded(5).border(1).border_color(t.border)).bg(t.surface)
+          .text_color(disabled ? t.dim : t.foreground).disabled(disabled)
+          .accessibility_label(`${role.label}, ${this.modelInfo(role).display}, 새 세션 열기`)
+          .tooltip(`${role.detail}\n${this.modelInfo(role).model}\n매번 새 세션 · ${target.folder ?? "터미널을 선택하세요"}`)
+          .hover(s => s.bg(t.hover)).active(s => s.bg(t.selected)).focus(s => s.border_color(t.accent))
+          .on_click((_event, cx) => this.launch(role, cx))
+          .child(v_flex().items_center().gap(1)
+            .child(div().text_size(12.5).font_semibold().child(this.pending === role.id ? "여는 중…" : role.label))
+            .child(div().text_size(10.5).text_color(disabled ? t.dim : t.muted).truncate().child(this.modelInfo(role).display)));
+        return main ? this.mainSplit(role,primary,disabled,t) : primary;
+      })))
+      .child(div().min_w(0).truncate().text_size(10.5).text_color(this.error ? t.blocked : t.muted)
+        .tooltip(target.error || this.message).child(target.error || this.message));
+  }
+}

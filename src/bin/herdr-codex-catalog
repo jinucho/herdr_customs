@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+
+from herdr_local import CODEX
+
+def latest(catalog):
+    rows = catalog.get("models", []) if isinstance(catalog, dict) else catalog
+    result = {}
+    for row in rows:
+        if row.get("visibility") != "list":
+            continue
+        slug = row.get("slug", "")
+        match = re.fullmatch(r"gpt-(\d+(?:\.\d+)*)-(astra|sol|terra)", slug)
+        if match:
+            version, family = match.groups()
+            number = tuple(map(int, version.split(".")))
+            if family not in result or number > result[family][0]:
+                result[family] = (number, slug)
+    return [result[name][1] for name in ("astra", "sol", "terra") if name in result]
+
+
+def details(data, source):
+    rows = data.get('models', []) if isinstance(data, dict) else data
+    efforts = {row['slug']: [option['effort'] for option in row.get('supported_reasoning_levels', [])]
+               for row in rows if row.get('slug') and row.get('visibility') == 'list'}
+    return {'source': source, 'ids': latest(data), 'efforts': efforts}
+
+
+def catalog():
+    try:
+        output = subprocess.check_output([CODEX, "debug", "models"],
+                                         cwd=Path.home(), timeout=6, stderr=subprocess.DEVNULL)
+        result = details(json.loads(output), 'codex')
+        if result['ids']:
+            return result
+    except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+        pass
+    cache = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex") / "models_cache.json"
+    return details(json.loads(cache.read_text()), 'cache')
+
+
+if __name__ == "__main__":
+    print(json.dumps(catalog()))

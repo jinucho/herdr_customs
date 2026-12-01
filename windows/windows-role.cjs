@@ -1,0 +1,117 @@
+// Windows adapter for the role templates shared with Ubuntu.
+const fs = require("node:fs");
+const path = require("node:path");
+const {randomUUID} = require("node:crypto");
+const {execFileSync, spawnSync} = require("node:child_process");
+const roles = ["main","code","planner","architect","reviewer"];
+const hc = "@HC@";
+const templates = "@TEMPLATES@";
+const delegateCommand = '"'+process.execPath+'" "'+__filename+'" delegate';
+
+function findAgy() {
+  const home=require("node:os").homedir();
+  const cli=[path.join(home,".local","bin"),...(process.env.PATH||"").split(path.delimiter).filter(p=>path.isAbsolute(p))]
+    .map(p=>path.join(p,"agy.exe")).find(p=>fs.existsSync(p));
+  if(!cli) throw Error("Windows용 agy가 설치되지 않았습니다. 이 PC에서는 WSL 공간에서 agy 역할을 여세요.");
+  return cli;
+}
+
+function prepare(role, task, resume = null, selection = null, conversation = null) {
+  if (!roles.includes(role)) throw Error("Unknown role");
+  if (resume && (role !== "main" || task || !["claude","codex","agy"].includes(resume))) throw Error("Invalid main resume request");
+  const raw = fs.readFileSync(path.join(templates,role+".md"),"utf8").replace(/\r\n/g,"\n");
+  const split = raw.indexOf("\n---\n");
+  if (split<0) throw Error("Invalid role template");
+  let header = raw.slice(0,split);
+  if (selection) {
+    if (role!=="main" || task || resume) throw Error("임시 모델은 새 메인에서 선택하세요.");
+    const command=execFileSync("wsl.exe",["-d","@DISTRO@","--exec","@BIN@/herdr-role-models",
+      "preview","--model",selection.model,"--effort",selection.effort],{encoding:"utf8",windowsHide:true,timeout:25000}).trim();
+    if (!command.startsWith("command:") || command.includes("\n")) throw Error("임시 모델 설정을 읽을 수 없습니다.");
+    header=header.split("\n").map(line=>line.startsWith("command:")?command:line).join("\n");
+  }
+  if (resume==="agy" && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(conversation || "")) throw Error("이어갈 agy 대화를 선택하세요.");
+  const model = header.match(/^command:.*? --model ([a-z0-9.-]+)(?: |$)/m)?.[1];
+  if (!model) throw Error("Missing role model");
+  let prompt = raw.slice(split+5).trim()
+    .replaceAll("WSL의 ","Windows PowerShell에서 ")
+    .replaceAll('"$HOME/.local/bin/herdr-delegate"', "& "+delegateCommand)
+    .replaceAll("@BIN@/herdr-delegate", "& "+delegateCommand);
+  if (resume) prompt += "\n이 대화를 Herdr 메인으로 이어간다. 새 위임은 현재 터미널에서 시작하고 이전 대화의 터미널 주소는 재사용 전에 확인한다.";
+  else if (!task) prompt += "\n역할 세션이 열렸습니다. 사용자가 작업을 입력할 때까지 기다리세요.";
+  if(role==="main") prompt += "\n자식이 결과 문서 경로를 회신하면 해당 파일을 원본으로 삼는다. 검토에 필요한 부분을 읽고 그대로 채택할 때는 파일 복사로 반영한다. 전문을 다시 생성하지 않는다.";
+  if(role!=="main" && task) prompt += "\n문서 자체가 산출물인 경우 herdr_document의 save_document 도구에 최종 Markdown 전문을 한 번만 전달한다. 반환된 절대 경로와 핵심 변경·열린 결정만 부모에게 report하고 본문은 회신에 반복하지 않는다. 부모에게 채택 시 파일 복사 또는 필요한 부분만 수정하도록 알린다. 권한 또는 저장 오류는 차단 사유로 보고한다. 짧은 의견은 파일 없이 회신한다.";
+  let argv;
+  const provider = resume || (model.startsWith("gemini-") ? "agy" : model.startsWith("claude-") ? "claude" : model.startsWith("gpt-") ? "codex" : null);
+  if (provider === "claude") {
+    const cli = "@CLAUDE@";
+    argv = [cli,"--append-system-prompt",prompt];
+    if (resume) {
+      const help = execFileSync(cli,["--help"],{encoding:"utf8",windowsHide:true,timeout:15000});
+      if(help.includes("--system-prompt-snapshot")) argv.push("--system-prompt-snapshot","off");
+      argv.push("--resume");
+    } else {
+      argv.push("--model",model,"--name","herdr-"+role,"--session-id",randomUUID());
+      if (header.includes("--permission-mode plan")) argv.push("--permission-mode","plan");
+    }
+  } else if (provider === "codex") {
+    const cli = "@CODEX@";
+    const sandbox = header.match(/ --sandbox (read-only|workspace-write)\b/)?.[1];
+    if (!resume && !sandbox) throw Error("Missing role sandbox");
+    argv = resume ? [cli,"resume","--no-daemon"] : [cli,"--no-daemon","--model",model,"--sandbox",sandbox,"--ask-for-approval","on-request"];
+    argv.push("-c","developer_instructions="+JSON.stringify(prompt));
+  } else if(provider==="agy"){
+    const home=require("node:os").homedir();
+    const cli=findAgy();
+    if(task) prompt=prompt.replace(/문서 자체가 산출물인 경우 herdr_document[^\n]+/g,"문서 산출물은 agy 아티팩트에 저장하고 실제 경로를 메인에 보고한다.");
+    const name="herdr-"+role+"-"+require("node:crypto").createHash("sha256").update(prompt).digest("hex").slice(0,12);
+    const dir=path.join(home,".gemini","config","agents",name);
+    fs.mkdirSync(dir,{recursive:true});
+    const dest=path.join(dir,"agent.md"), body="---\nname: "+name+"\ndescription: Herdr "+role+" role\n---\n"+prompt+"\n";
+    if(!fs.existsSync(dest)||fs.readFileSync(dest,"utf8")!==body){
+      const stage=dest+"."+randomUUID();fs.writeFileSync(stage,body);fs.renameSync(stage,dest);
+    }
+    argv=resume ? [cli,"--conversation",conversation,"--agent",name] : [cli,"--model",model,"--agent",name];
+    if(!resume && header.includes("--mode plan")) argv.push("--mode","plan");
+    if(task) argv.push("--prompt-interactive");
+  } else throw Error("Unknown role provider");
+  if (!resume) {
+    const command = header.split("\n").find(line=>line.startsWith("command:")) || "";
+    const effort = provider === "codex"
+      ? command.match(/\bmodel_reasoning_effort=["']?([a-z]+)\b/)?.[1]
+      : command.match(/ --effort(?:=| )([a-z]+)\b/)?.[1];
+    if (effort) argv.push(...(provider === "codex"
+      ? ["-c", "model_reasoning_effort="+JSON.stringify(effort)] : ["--effort",effort]));
+  }
+  fs.accessSync(argv[0]);
+  if(task && role!=="main" && provider!=="agy") {
+    const server={command:process.execPath,args:[path.join(__dirname,"herdr-document.cjs")]};
+    if(model.startsWith("claude-")) argv.splice(1,0,"--mcp-config",JSON.stringify({mcpServers:{herdr_document:server}}));
+    else for(const [key,value] of Object.entries(server)) argv.push("-c","mcp_servers.herdr_document."+key+"="+JSON.stringify(value));
+  }
+  if(task) argv.push(task);
+  return argv;
+}
+
+function delegate(args) {
+  return require("./herdr-work.cjs").run(args,{hc,prepare});
+}
+try {
+  const [action,...args]=process.argv.slice(2);
+  if(action==="open" || action==="check") {
+    const [role,flag,value,next,last] = args;
+    const fresh=args.length===1;
+    const override=args.length===5 && flag==="--model" && next==="--effort";
+    const resume=flag==="--resume" && (args.length===3 && ["claude","codex"].includes(value)
+      || args.length===5 && value==="agy" && next==="--conversation");
+    if (!fresh && !override && !resume) throw Error("Invalid role arguments");
+    const [exe,...argv]=prepare(role,null,resume?value:null,override?{model:value,effort:last}:null,resume?last:null);
+    if(action==="check") {console.log("ok"); return;}
+    const result=spawnSync(exe,argv,{stdio:"inherit",cwd:process.cwd()});
+    if(result.error) throw result.error;
+    process.exitCode=result.status ?? 1;
+  }
+  else if(action==="agy-list") process.stdout.write(execFileSync(findAgy(),["conversations","list","--sort","age","--limit","0"],{encoding:"utf8",windowsHide:true}));
+  else if(action==="delegate") console.log(JSON.stringify(delegate(args)));
+  else throw Error("Expected prepare or delegate");
+} catch(e) {console.error(e.message.split("\n")[0]);process.exitCode=1;}

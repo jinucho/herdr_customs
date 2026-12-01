@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+import asyncio
+import herdr_agy
+import datetime as dt
+import json
+import os
+import time
+from pathlib import Path
+
+
+from herdr_local import CLAUDE, CODEX
+
+def epoch(value):
+    if isinstance(value, str):
+        return dt.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    return value
+
+
+def window(label, used, reset):
+    reset = epoch(reset)
+    if not isinstance(used, (float, int)) or not 0 <= used <= 100 or not reset or reset <= time.time():
+        return None
+    return {"label": label, "left": round(100 - used), "reset": int(reset)}
+
+
+async def claude():
+    proc = await asyncio.create_subprocess_exec(
+        CLAUDE, "-p", "--input-format", "stream-json",
+        "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+        "--strict-mcp-config", "--tools", "", "--setting-sources", "",
+        "--disable-slash-commands", cwd="/tmp", stdin=-1, stdout=-1,
+        stderr=asyncio.subprocess.DEVNULL)
+    try:
+        request = {"type": "control_request", "request_id": "quota", "request": {
+            "subtype": "get_usage", "skip_behaviors": True, "detached": True}}
+        proc.stdin.write((json.dumps(request) + "\n").encode())
+        await proc.stdin.drain()
+        while line := await proc.stdout.readline():
+            message = json.loads(line)
+            if message.get("type") != "control_response":
+                continue
+            reply = message["response"]
+            if reply.get("request_id") != "quota":
+                continue
+            limits = (reply.get("response") or {}).get("rate_limits") or {}
+            windows = []
+            for key, label in (("five_hour", "5시간"), ("seven_day", "주간")):
+                row = limits.get(key) or {}
+                windows.append(window(label, row.get("utilization"), row.get("resets_at")))
+            return {"at": int(time.time()), "windows": windows}
+        raise EOFError()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+        await proc.wait()
+
+
+async def codex():
+    proc = await asyncio.create_subprocess_exec(CODEX, "app-server",
+        cwd=Path.home(), stdin=-1, stdout=-1, stderr=asyncio.subprocess.DEVNULL)
+    async def send(message):
+        proc.stdin.write((json.dumps(message)+"\n").encode())
+        await proc.stdin.drain()
+    async def rpc(i, method, params):
+        await send({"id":i,"method":method,"params":params})
+        while line := await proc.stdout.readline():
+            msg=json.loads(line)
+            if msg.get("id")==i:
+                return msg["result"]
+        raise EOFError()
+    try:
+        await rpc(1,"initialize",{"clientInfo":{"name":"herdr_quota","version":"1"}})
+        await send({"method":"initialized"})
+        result=await rpc(2,"account/rateLimits/read",{})
+        limits=(result.get("rateLimitsByLimitId") or {}).get("codex") or result["rateLimits"]
+        windows=[]
+        for name in ("primary","secondary"):
+            row=limits.get(name) or {}
+            mins=row.get("windowDurationMins")
+            label={300:"5시간",10080:"주간"}.get(mins, f"{mins}분" if mins else name)
+            windows.append(window(label,row.get("usedPercent"),row.get("resetsAt")))
+        return {"at":int(time.time()),"windows":windows}
+    finally:
+        if proc.returncode is None:
+            proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), 1)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+
+
+async def main():
+    replies = await asyncio.gather(asyncio.wait_for(claude(), 9), asyncio.wait_for(codex(), 8), asyncio.to_thread(herdr_agy.quota),
+                                  return_exceptions=True)
+    result = {name: reply for name, reply in zip(("Claude", "Codex", "agy"), replies)
+              if isinstance(reply, dict)}
+    print(json.dumps(result))
+
+
+asyncio.run(main())

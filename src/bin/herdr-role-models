@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Read and update model IDs in the existing Herdr role templates."""
+import argparse
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import sys
+import herdr_agy
+import herdr_effort as reasoning
+import runpy
+
+from herdr_local import CLAUDE, CODEX, CONFIG, FRESH
+
+ROLES = {'main': '메인', 'code': '구현', 'planner': '플래닝', 'architect': '아키텍처', 'reviewer': '리뷰'}
+ROOT = CONFIG / 'herdr-core'
+
+
+def family(model):
+    if not isinstance(model, str) or not re.fullmatch(r'[a-z0-9][a-z0-9.\-]{2,95}', model):
+        raise ValueError('공백 없이 정확한 모델 ID를 입력하세요.')
+    if re.fullmatch(r'gemini-\d+(?:\.\d+)*-(?:neon|hydrogen)(?:-(?:low|medium|high|xhigh|max))?', model):
+        return 'agy'
+    if re.fullmatch(r'claude-[a-z0-9-]+-\d[\d-]*', model):
+        return 'claude'
+    if re.fullmatch(r'gpt-\d[a-z0-9.\-]*', model):
+        return 'codex'
+    raise ValueError('버전을 포함한 claude-… 또는 gpt-… 모델 ID를 입력하세요.')
+
+
+def display(model):
+    if model.startswith('gemini-'):
+        return model.replace('-', ' ').title()
+    if model.startswith('claude-'):
+        match = re.fullmatch(r'claude-([a-z]+)-(\d+)-(\d+)(.*)', model)
+        if match:
+            return f'{match[1].title()} {match[2]}.{match[3]}{match[4]}'
+    if model.startswith('gpt-'):
+        return 'GPT-' + ' '.join(x.title() for x in model[4:].split('-'))
+    return model
+
+
+def read_templates():
+    return {role: (ROOT / 'templates' / f'{role}.md').read_text(encoding='utf-8') for role in ROLES}
+
+
+def revision(texts):
+    return hashlib.sha256(json.dumps(texts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def parse(text):
+    lines = text.splitlines()
+    if not lines or lines[0] != '---':
+        raise ValueError('역할 템플릿 형식이 올바르지 않습니다.')
+    end = lines.index('---', 1)
+    command = next(i for i in range(1, end) if lines[i].startswith('command:'))
+    argv = shlex.split(lines[command].split(':', 1)[1])
+    flag = '--model' if '--model' in argv else '-m'
+    return lines, end, command, argv, argv.index(flag) + 1
+
+
+def snapshot(texts):
+    rows = []
+    for role, text in texts.items():
+        _, _, _, argv, index = parse(text)
+        model, effort, _ = reasoning.unpack(argv, argv[index])
+        rows.append({'id': role, 'label': ROLES[role], 'model': model, 'effort': effort, 'display': display(model),
+                     'provider': {'claude':'Claude Code','codex':'Codex','agy':'agy'}[Path(argv[0]).name]})
+    return {'revision': revision(texts), 'roles': rows, 'claudeEfforts': reasoning.claude_levels()}
+
+
+def rewritten(role, text, model, effort=None, catalog=None):
+    provider = family(model)
+    lines, end, command, argv, index = parse(text)
+    original_model, original_effort, clean = reasoning.unpack(argv, argv[index])
+    base, implied_effort, _ = reasoning.unpack([], model)
+    if effort is None:
+        effort = implied_effort if implied_effort != 'default' or base != original_model else original_effort
+    if (base, effort) == (original_model, original_effort):
+        return text
+    if effort != 'default' and effort not in reasoning.LEVELS:
+        raise ValueError('지원하지 않는 추론 레벨입니다.')
+    catalog = {} if catalog is None else catalog
+    model = base
+    if provider == 'agy':
+        if 'agy' not in catalog:
+            catalog['agy'] = {row['id'] for row in herdr_agy.models()}
+        model = base if effort == 'default' else base + '-' + effort
+        if model not in catalog['agy']:
+            raise ValueError('agy 모델에서 지원하지 않는 추론 레벨입니다.')
+    elif effort != 'default':
+        if provider not in catalog:
+            if provider == 'claude':
+                catalog[provider] = reasoning.claude_levels()
+            else:
+                catalog[provider] = runpy.run_path(str(Path(__file__).with_name('herdr-codex-catalog')))['catalog']()['efforts']
+        if effort not in catalog[provider].get(base, []):
+            raise ValueError(f'{display(base)}에서 지원하는 추론 레벨을 다시 조회하세요.')
+    argv = clean
+    index = argv.index('--model' if '--model' in argv else '-m') + 1
+    if Path(argv[0]).name == provider:
+        argv[index] = model  # Preserve all existing options for the same CLI.
+    elif provider == 'agy':
+        argv = [herdr_agy.executable(), '--model', model]
+        if role in ('planner', 'architect', 'reviewer'):
+            argv += ['--mode', 'plan']
+    elif provider == 'claude':
+        argv = [CLAUDE, '--model', model, '--name', f'herdr-{role}']
+        if role in ('planner', 'architect', 'reviewer'):
+            argv += ['--permission-mode', 'plan']
+    else:
+        argv = [CODEX, *FRESH, '--model', model, '--sandbox',
+                'read-only' if role in ('planner', 'architect', 'reviewer') else 'workspace-write',
+                '--ask-for-approval', 'on-request']
+    argv.extend(reasoning.flags(provider, effort))
+    if not os.access(argv[0], os.X_OK):
+        raise ValueError(f'{provider} 실행 파일을 찾을 수 없습니다.')
+    lines[command] = 'command: ' + shlex.join(argv)
+    for i in range(1, end):
+        if lines[i].startswith('description:'):
+            parts = lines[i].split('|')
+            tail = '|'.join(parts[2:]).strip() if len(parts) > 2 else '역할 세션'
+            lines[i] = f'description: {ROLES[role]} | {display(model)} | {tail}'
+    return '\n'.join(lines) + '\n'
+
+
+def save(payload):
+    models = payload.get('models', {})
+    if set(models) != set(ROLES):
+        raise ValueError('다섯 역할의 모델을 모두 지정하세요.')
+    efforts = payload.get('efforts')
+    if efforts is not None and (not isinstance(efforts, dict) or set(efforts) != set(ROLES)
+                                or not all(isinstance(value, str) for value in efforts.values())):
+        raise ValueError('다섯 역할의 추론 레벨을 모두 지정하세요.')
+    ROOT.mkdir(parents=True, exist_ok=True)
+    with (ROOT / '.role-models.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        before = read_templates()
+        if payload.get('revision') != revision(before):
+            raise ValueError('설정이 다른 곳에서 변경되었습니다. 닫고 다시 열어주세요.')
+        catalog = {}
+        after = {role: rewritten(role, before[role], models[role].strip(),
+                                 efforts[role] if efforts else None, catalog) for role in ROLES}
+        changed = [role for role in ROLES if before[role] != after[role]]
+        if not changed:
+            return snapshot(before)
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+        backup = ROOT / 'template-backups' / ('models-' + stamp)
+        backup.mkdir(parents=True)
+        for role in changed:
+            (backup / f'{role}.md').write_text(before[role], encoding='utf-8')
+        committed = []
+        try:
+            for role in changed:
+                dest = ROOT / 'templates' / f'{role}.md'
+                temp = dest.with_suffix('.md.models-tmp')
+                temp.write_text(after[role], encoding='utf-8')
+                os.replace(temp, dest)
+                committed.append(role)
+        except Exception:
+            for role in committed:
+                (ROOT / 'templates' / f'{role}.md').write_text(before[role], encoding='utf-8')
+            raise
+        return snapshot(after)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('action', choices=['list', 'save', 'agy-models', 'preview'])
+    parser.add_argument('--payload')
+    parser.add_argument('--model')
+    parser.add_argument('--effort', default='default')
+    args = parser.parse_args()
+    if args.action == 'preview':
+        text = (ROOT/'templates/main.md').read_text(encoding='utf8')
+        lines, _, command, _, _ = parse(rewritten('main', text, args.model, args.effort))
+        print(lines[command])
+        return
+    if args.action == 'agy-models':
+        print(json.dumps(herdr_agy.models(), ensure_ascii=False))
+        return
+    result = snapshot(read_templates()) if args.action == 'list' else save(json.loads(args.payload))
+    print(json.dumps(result, ensure_ascii=False))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, KeyError, OSError, StopIteration) as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(1)

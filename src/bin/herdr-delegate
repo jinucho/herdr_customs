@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Route role delegations inside the caller's Herdr environment."""
+import json
+import os
+from pathlib import Path
+import runpy
+import sys
+
+directory = Path(__file__).resolve().parent
+if sys.argv[1:2] == ['--build-role-spec']:
+    build = runpy.run_path(str(directory / 'herdr-role-session'))['build_command']
+    print(json.dumps(build(sys.argv[2], 'HERDR_INITIAL_TASK'), ensure_ascii=False))
+else:
+    from herdr_local import HC, NODE
+    os.execv(NODE, [NODE, str(directory / 'herdr-work.cjs'), HC, str(directory / 'herdr-delegate'), *sys.argv[1:]])
