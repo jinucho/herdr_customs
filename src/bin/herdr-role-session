@@ -13,6 +13,34 @@ from herdr_local import CONFIG, NODE, CLAUDE, CODEX, FRESH
 ROLES = {'main', 'code', 'planner', 'architect', 'reviewer'}
 
 
+def codex_supports_permission_profiles(executable):
+    import subprocess
+    try:
+        help_text = subprocess.run([executable, 'sandbox', '--help'], capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return '--permission-profile' in help_text
+
+
+def avoid_needless_approvals(argv, provider):
+    """Remove approval prompts that protect nothing, without letting a role change more."""
+    if provider == 'codex' and '--sandbox' in argv:
+        i = argv.index('--sandbox')
+        # The legacy read-only sandbox also blocks the network, so every curl a reviewer
+        # runs asks for approval. A profile extending :read-only keeps writes blocked and
+        # allows the network. Codex without profiles would ignore these keys and fall back
+        # to the configured sandbox, so keep the legacy flag there.
+        if argv[i + 1:i + 2] == ['read-only'] and codex_supports_permission_profiles(argv[0]):
+            argv[i:i + 2] = ['-c', 'permissions.herdr-readonly-net.extends=":read-only"',
+                             '-c', 'permissions.herdr-readonly-net.network.enabled=true',
+                             '-c', 'default_permissions="herdr-readonly-net"']
+    elif provider == 'claude' and '--permission-mode' in argv:
+        i = argv.index('--permission-mode')
+        # A planner only reports; leaving plan mode would just show a "ready to code?" prompt.
+        if argv[i + 1:i + 2] == ['plan'] and not any(x.startswith(('--disallowedTools', '--disallowed-tools')) for x in argv):
+            argv[i + 2:i + 2] = ['--disallowedTools', 'ExitPlanMode']
+
+
 def build_command(role, task=None, resume=None, model=None, effort=None, conversation=None):
     if role not in ROLES:
         raise ValueError('Unknown role')
@@ -49,6 +77,8 @@ def build_command(role, task=None, resume=None, model=None, effort=None, convers
     if not resume and any(x in argv for x in ('resume', 'fork', '--resume', '--continue', '-r')):
         raise ValueError('Role buttons must open a fresh session')
     provider = Path(argv[0]).name
+    if not resume:
+        avoid_needless_approvals(argv, provider)
     if role == 'main':
         instructions += '\n자식이 결과 문서 경로를 회신하면 해당 파일을 원본으로 삼는다. 검토에 필요한 부분을 읽고 그대로 채택할 때는 파일 복사로 반영한다. 전문을 다시 생성하지 않는다.'
     elif task is not None and provider == 'agy':
@@ -61,6 +91,8 @@ def build_command(role, task=None, resume=None, model=None, effort=None, convers
         elif provider == 'codex':
             for key, value in server.items():
                 argv.extend(['-c', 'mcp_servers.herdr_document.' + key + '=' + json.dumps(value)])
+            # save_document only writes the role's own handoff file; no per-call approval.
+            argv.extend(['-c', 'mcp_servers.herdr_document.default_tools_approval_mode="approve"'])
     if provider == 'claude':
         argv += ['--append-system-prompt', instructions]
         if resume:
@@ -80,9 +112,20 @@ def build_command(role, task=None, resume=None, model=None, effort=None, convers
         import tomllib
         config_home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
         base = config_home / 'config.toml'
-        existing = tomllib.loads(base.read_text()).get('developer_instructions', '') if base.exists() else ''
+        settings = tomllib.loads(base.read_text()) if base.exists() else {}
+        existing = settings.get('developer_instructions', '')
+        # Codex matches approval rules against literal argv; "$HOME" would defeat the
+        # rule that lets a delegated session report back without a prompt.
+        instructions = instructions.replace('"$HOME/.local/bin/herdr-delegate"', str(Path.home() / '.local/bin/herdr-delegate'))
         combined = '\n\n'.join(x for x in (existing, instructions) if x)
         argv += ['-c', 'developer_instructions=' + json.dumps(combined, ensure_ascii=False)]
+        # Codex's "core" shell policy drops HC_*; without them the session cannot use hc or
+        # `herdr-delegate report`. Same variables as "core", plus the Herdr identity.
+        # include_only also filters the policy's `set` variables, so keep their names.
+        kept = ['HOME', 'LANG', 'LC_*', 'LOGNAME', 'PATH', 'SHELL', 'TMPDIR', 'USER', 'HC_*']
+        kept += sorted(settings.get('shell_environment_policy', {}).get('set', {}))
+        argv += ['-c', 'shell_environment_policy.inherit="all"',
+                 '-c', 'shell_environment_policy.include_only=' + json.dumps(kept)]
     else:
         raise ValueError('Role command must use Claude Code or Codex')
     if task is not None:
