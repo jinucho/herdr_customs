@@ -9,7 +9,7 @@ Herdr 데스크톱 앱과 코어(`hc`), Python 3.11 이상, `node:sqlite`를 지
 ```sh
 git clone https://github.com/jinucho/herdr_customs.git
 cd herdr_customs
-git switch --detach v1.0.2
+git switch --detach v1.1.0
 ```
 
 | 장치 | 미리보기 | 적용 |
@@ -25,12 +25,12 @@ Windows에서는 기본 WSL 배포판으로 Ubuntu를 사용합니다. 다른 �
 
 ```sh
 git fetch origin --tags
-git switch --detach v1.0.2
+git switch --detach v1.1.0
 ```
 
 다른 장치의 에이전트에게는 이렇게 요청하면 됩니다.
 
-> https://github.com/jinucho/herdr_customs 의 v1.0.2을 이 장치의 Herdr에 설치하거나 업데이트해줘. 기존 체크아웃이 있으면 재사용하고, README에 따라 미리보기·적용·검증까지 해줘. 현재 역할별 모델과 추론 레벨은 유지해줘.
+> https://github.com/jinucho/herdr_customs 의 v1.1.0을 이 장치의 Herdr에 설치하거나 업데이트해줘. 기존 체크아웃이 있으면 재사용하고, README에 따라 미리보기·적용·검증까지 해줘. 현재 역할별 모델과 추론 레벨은 유지해줘.
 
 이 저장소에서 패치하고 현재 PC에 적용한 뒤 새 태그를 게시하는 절차는 [AGENTS.md](AGENTS.md)를 따릅니다.
 
