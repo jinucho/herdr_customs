@@ -59,6 +59,8 @@ class InstallTest(unittest.TestCase):
                 with contextlib.redirect_stdout(io.StringIO()) as preview:
                     install.install(source,True)
                 self.assertIn("변경 예정 0개",preview.getvalue())
+                self.assertTrue((app/"mods/math-view/main.js").is_file())
+                self.assertEqual(install.subprocess.run([tools/"herdr-math","--check"]).returncode, 0)
                 for mod in (app/"mods").glob("*/main.js"):
                     install.subprocess.run(["node","--input-type=module","--check"],input=mod.read_bytes(),check=True)
 
@@ -96,6 +98,21 @@ class InstallTest(unittest.TestCase):
         argv = ["claude", "--model", "m", "--name", "herdr-code"]
         harden(argv, "claude")
         self.assertEqual(argv, ["claude", "--model", "m", "--name", "herdr-code"])
+
+    def test_math_markdown_split(self):
+        import runpy
+        math = runpy.run_path(str(ROOT/"src/bin/herdr-math"), run_name="herdr_math_test")
+        blocks = math["parse"]("**E(X)**\n$$E(X)=\\frac34$$\n**분산** $a+b$ 비용 $5와 $10, `$x$`\n```\n$$y$$\n```\n")
+        self.assertEqual([b["type"] for b in blocks], ["markdown", "display", "line", "markdown"])
+        self.assertEqual(blocks[1]["tex"], "E(X)=\\frac34")
+        runs = blocks[2]["inlines"]
+        self.assertEqual([r["tex"] for r in runs if r["t"] == "math"], ["a+b"])
+        self.assertTrue(runs[0]["b"])
+        self.assertTrue(any(r.get("code") and r["text"] == "$x$" for r in runs))
+        self.assertIn("$$y$$", blocks[3]["text"])
+        self.assertFalse(math["balanced"]("\\frac{1}{"))
+        self.assertTrue(math["balanced"]("\\left(\\frac{1}{2}\\right)"))
+        self.assertEqual(math["svg_metrics"]("<svg viewBox='.3 -17 159.5 27.1'>")["depth"], 10.1)
 
 
 if __name__=="__main__":

@@ -42,6 +42,7 @@ git switch --detach v1.0.2
 - 위임 문서 파일 전달과 Codex 위임 대화의 전용 저장소
 - CLI 사용 한도와 최근 7일 TPS 보고서, Claude 내부 서브에이전트 집계
 - Windows에서 WSL 홈으로 새 공간 또는 탭 열기
+- macOS: 수식이 섞인 Markdown을 터미널 옆 패널에 렌더링하는 `herdr-math 파일.md` (`$…$`, `$$…$$`; TeX Live의 `latex`·`dvisvgm` 필요, 없으면 원문 표시)
 
 이관 대상은 설정과 코드입니다. 다른 장치의 로그인, 기존 대화와 위임 작업, TPS DB는 해당 장치에 보관됩니다. Windows에서 새 Codex 위임을 처음 열 때 파일 링크 권한 오류가 발생하면 Windows 개발자 모드 또는 아래의 일회성 관리자 설정이 필요합니다. 기존 설정이 있는 PC는 만들어진 링크를 재사용합니다.
 
@@ -52,7 +53,7 @@ git switch --detach v1.0.2
 | `prompts/` | 역할별 지침. 일반적인 프롬프트 패치는 여기를 수정합니다. |
 | `defaults/roles.json` | 새로 설치하는 역할의 모델과 CLI 기본 명령 |
 | `src/bin/` | 공유 역할 실행기, 위임·재개, 문서 저장, 한도·TPS 수집 |
-| `src/mods/`, `src/layouts/` | Mac UI와 공용 TPS 화면 |
+| `src/mods/`, `src/layouts/` | Mac UI, 수식 패널(`math-view`)과 공용 TPS 화면 |
 | `windows/` | Windows UI, WSL 연결 및 네이티브 CLI 실행 |
 
 기존 설치에서는 역할 템플릿의 명령 헤더를 보존하므로 모델과 추론 레벨 설정이 유지됩니다. 처음 관리 대상으로 등록할 때 기존 프롬프트를 유지하고, 이후 업데이트는 이전 배포본을 기준으로 로컬 편집과 새 프롬프트를 병합합니다. 같은 부분을 양쪽에서 바꾼 경우 설치기가 해당 역할을 알려줍니다.

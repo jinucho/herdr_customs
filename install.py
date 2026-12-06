@@ -13,7 +13,7 @@ import re
 from datetime import datetime
 
 ROLES = ("main", "code", "planner", "architect", "reviewer")
-MODS = ("role-launcher", "role-model-settings", "tps-report")
+MODS = ("role-launcher", "role-model-settings", "tps-report", "math-view")
 
 
 def executable(name):
@@ -64,8 +64,9 @@ def install(source, dry_run, backend=False):
     for key in ("claude", "codex", "node", "hc"):
         local.append(f"{key.upper()} = {tools[key]!r}")
     add(bin_dir / "herdr_local.py", "\n".join(local)+"\n")
+    # herdr-math draws into a pane of this machine's window, so the WSL backend skips it.
     for name in ("herdr-role-session", "herdr-role-models", "herdr-codex-catalog",
-                 "herdr-quota", "herdr-delegate", "herdr-document.cjs"):
+                 "herdr-quota", "herdr-delegate", "herdr-document.cjs", *(() if backend else ("herdr-math",))):
         content = (source / "src/bin" / name).read_text(encoding="utf8")
         if name != "herdr-document.cjs":
             # /bin/sh trampoline also works with spaces in the Python path.
@@ -121,6 +122,8 @@ def install(source, dry_run, backend=False):
             subprocess.run([bin_dir/"herdr-delegate","--build-role-spec",role],stdout=subprocess.DEVNULL,check=True,timeout=30)
         for mod in (() if backend else MODS):
             subprocess.run([tools["herdr-app"], "check", app / "mods" / mod], check=True, timeout=45)
+        if not backend:
+            subprocess.run([bin_dir/"herdr-math", "--check"], check=True, timeout=30)
 
     apply_files(files, dry_run, verify)
     if not dry_run and not backend:

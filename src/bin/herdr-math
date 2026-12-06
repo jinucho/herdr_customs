@@ -1,0 +1,505 @@
+#!/usr/bin/env python3
+"""Render Markdown with LaTeX math and show it in a Herdr pane beside the calling terminal.
+
+Usage: herdr-math [FILE | -] [--terminal ADDRESS] [--no-open] [--title TEXT]
+"""
+import argparse
+import concurrent.futures
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+try:  # The installer writes PATH additions for apps started from LaunchServices.
+    import herdr_local  # noqa: F401
+except ImportError:
+    pass
+
+MOD = "math-view"
+RENDER_VERSION = "1"  # Bump when the TeX preamble or SVG options change.
+TEX_DIRS = ("/Library/TeX/texbin", "/usr/local/texlive/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")
+CACHE_DAYS = 30
+TEX_TIMEOUT = 60
+
+UNICODE = {  # Common symbols an agent may type directly inside math.
+    "≤": r"\le", "≥": r"\ge", "≠": r"\ne", "≈": r"\approx", "×": r"\times", "÷": r"\div",
+    "·": r"\cdot", "−": "-", "∞": r"\infty", "±": r"\pm", "∑": r"\sum", "∏": r"\prod",
+    "∫": r"\int", "√": r"\surd", "→": r"\to", "←": r"\leftarrow", "⇒": r"\Rightarrow",
+    "⇔": r"\Leftrightarrow", "∈": r"\in", "∉": r"\notin", "⊂": r"\subset", "⊆": r"\subseteq",
+    "∪": r"\cup", "∩": r"\cap", "∅": r"\emptyset", "∀": r"\forall", "∃": r"\exists",
+    "α": r"\alpha", "β": r"\beta", "γ": r"\gamma", "δ": r"\delta", "ε": r"\varepsilon",
+    "θ": r"\theta", "λ": r"\lambda", "μ": r"\mu", "π": r"\pi", "ρ": r"\rho", "σ": r"\sigma",
+    "τ": r"\tau", "φ": r"\varphi", "χ": r"\chi", "ψ": r"\psi", "ω": r"\omega",
+    "Γ": r"\Gamma", "Δ": r"\Delta", "Θ": r"\Theta", "Λ": r"\Lambda", "Σ": r"\Sigma",
+    "Φ": r"\Phi", "Ψ": r"\Psi", "Ω": r"\Omega", "²": "^2", "³": "^3", "′": "'",
+}
+
+
+class Failure(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- Markdown
+
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+DISPLAY = re.compile(r"(?<!\\)\$\$(.+?)(?<!\\)\$\$|\\\[(.+?)\\\]", re.S)
+INLINE = re.compile(r"(?<![\\$])\$(?=[^\s$])((?:\\.|[^$\\])+?)(?<=\S)\$(?![\d$])|\\\((.+?)\\\)", re.S)
+CODE_SPAN = re.compile(r"(`+)(.+?)\1", re.S)
+MARKER = re.compile(r"^(\s*)(#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?)?(.*)$")
+
+
+def math_spans(text):
+    """(start, end, tex) of inline math; code spans are masked so their `$` never pair up."""
+    masked = CODE_SPAN.sub(lambda m: "\0" * len(m.group()), text)
+    return [(m.start(), m.end(), text[m.start(1):m.end(1)] if m.group(1) is not None else text[m.start(2):m.end(2)].strip())
+            for m in INLINE.finditer(masked)]
+
+
+def parse(markdown):
+    """Split Markdown into blocks: plain Markdown, display math and lines with inline math."""
+    blocks = []
+
+    def add_markdown(text):
+        if not text.strip():
+            return
+        if blocks and blocks[-1]["type"] == "markdown":
+            blocks[-1]["text"] += "\n\n" + text.strip("\n")
+        else:
+            blocks.append({"type": "markdown", "text": text.strip("\n")})
+
+    def add_text(region):
+        # Paragraphs keep their original text so lists and tables stay intact.
+        for part in re.split(r"\n[ \t]*\n", region):
+            if math_spans(part):
+                blocks.extend(lines_with_math(part))
+            else:
+                add_markdown(part)
+
+    def add_region(region):
+        pos = 0
+        for m in DISPLAY.finditer(region):
+            tex = (m.group(1) if m.group(1) is not None else m.group(2)).strip()
+            add_text(region[pos:m.start()])
+            if tex:
+                blocks.append({"type": "display", "tex": tex})
+            pos = m.end()
+        add_text(region[pos:])
+
+    lines = markdown.replace("\r\n", "\n").split("\n")
+    region, i = [], 0
+    while i < len(lines):
+        fence = FENCE.match(lines[i])
+        if not fence:
+            region.append(lines[i])
+            i += 1
+            continue
+        add_region("\n".join(region))
+        region = []
+        end = i + 1
+        while end < len(lines) and not lines[end].lstrip().startswith(fence.group(1)):
+            end += 1
+        add_markdown("\n".join(lines[i:end + 1]))
+        i = end + 1
+    add_region("\n".join(region))
+    return blocks
+
+
+def lines_with_math(paragraph):
+    out = []
+    for raw in paragraph.split("\n"):
+        if not raw.strip():
+            continue
+        indent, marker, rest = MARKER.match(raw).groups()
+        marker = (marker or "").strip()
+        if out and not marker and not out[-1]["kind"].startswith("h"):
+            out[-1]["source"] += " " + rest.strip()
+            continue
+        kind = "p"
+        if marker.startswith("#"):
+            kind, marker = "h" + str(len(marker)), ""
+        elif marker in ("-", "*", "+"):
+            kind, marker = "ul", "•"
+        elif marker.startswith(">"):
+            kind, marker = "quote", ""
+        elif marker:
+            kind = "ol"
+        out.append({"type": "line", "kind": kind, "marker": marker,
+                    "indent": len(indent.expandtabs(4)) // 2, "source": rest.strip()})
+    for line in out:
+        line["inlines"] = inlines(line.pop("source"))
+    return out
+
+
+def inlines(text):
+    result, pos = [], 0
+    for start, end, tex in math_spans(text):
+        result.extend(styled(text[pos:start]))
+        result.append({"t": "math", "tex": tex})
+        pos = end
+    result.extend(styled(text[pos:]))
+    return result
+
+
+STYLE = re.compile(r"(`+)(.+?)\1|\*\*(.+?)\*\*|__(.+?)__|\*(?!\s)(.+?)(?<!\s)\*|\[([^\]]+)\]\([^)]*\)|\\([\\`*_{}\[\]()#+\-.!$])")
+
+
+def styled(text, bold=False, italic=False):
+    runs, pos = [], 0
+
+    def plain(s):
+        if s:
+            runs.append({"t": "text", "text": s, "b": bold, "i": italic})
+
+    for m in STYLE.finditer(text):
+        plain(text[pos:m.start()])
+        code, strong, strong2, em, link, escaped = m.group(2), m.group(3), m.group(4), m.group(5), m.group(6), m.group(7)
+        if code is not None:
+            runs.append({"t": "text", "text": code, "b": bold, "i": italic, "code": True})
+        elif strong is not None or strong2 is not None:
+            runs.extend(styled(strong if strong is not None else strong2, True, italic))
+        elif em is not None:
+            runs.extend(styled(em, bold, True))
+        elif link is not None:
+            runs.extend(styled(link, bold, italic))
+        else:
+            plain(escaped)
+        pos = m.end()
+    plain(text[pos:])
+    return runs
+
+
+# ---------------------------------------------------------------- LaTeX
+
+def tool(name):
+    found = shutil.which(name)
+    if found:
+        return found
+    for directory in TEX_DIRS:
+        path = Path(directory) / name
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
+def has_package(kpsewhich, name):
+    if not kpsewhich:
+        return False
+    try:
+        return subprocess.run([kpsewhich, name], capture_output=True, timeout=15).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+ENVIRONMENT = re.compile(r"\\begin\{(align|gather|multline|equation|flalign|eqnarray)\*?\}")
+
+
+def balanced(tex):
+    depth = 0
+    for m in re.finditer(r"\\.|[{}]", tex):
+        if m.group() == "{":
+            depth += 1
+        elif m.group() == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    if depth or tex.count(r"\left") != tex.count(r"\right"):
+        return False
+    begins = re.findall(r"\\begin\{([^}]*)\}", tex)
+    return sorted(begins) == sorted(re.findall(r"\\end\{([^}]*)\}", tex))
+
+
+def snippet(item):
+    tex = item["tex"]
+    if item["mode"] == "display" and ENVIRONMENT.search(tex):
+        body = r"\begin{minipage}{32em}" + tex + r"\end{minipage}"
+    elif item["mode"] == "display":
+        body = r"$\displaystyle " + tex + "$"
+    else:
+        body = r"$\textstyle " + tex + "$"
+    return r"\begin{preview}" + body + r"\end{preview}"
+
+
+def document(items, korean):
+    lines = [r"\documentclass[10pt]{article}", r"\usepackage[utf8]{inputenc}",
+             r"\usepackage{amsmath,amssymb}"]
+    if korean:
+        lines.append(r"\usepackage{kotex}")
+    lines += [r"\usepackage[active,tightpage]{preview}", r"\setlength\PreviewBorder{0pt}",
+              r"\pagestyle{empty}"]
+    for char, command in UNICODE.items():
+        if ord(char) > 127 and char not in "²³′":
+            lines.append(r"\DeclareUnicodeCharacter{%04X}{\ensuremath{%s}}" % (ord(char), command))
+    lines.append(r"\DeclareUnicodeCharacter{00B2}{\ensuremath{^2}}")
+    lines.append(r"\DeclareUnicodeCharacter{00B3}{\ensuremath{^3}}")
+    lines.append(r"\DeclareUnicodeCharacter{2032}{\ensuremath{'}}")
+    lines.append(r"\begin{document}")
+    for index, item in enumerate(items):
+        lines.append(r"\typeout{HERDRMATH:%d}" % index)
+        lines.append(snippet(item))
+    lines.append(r"\end{document}")
+    return "\n".join(lines) + "\n"
+
+
+def compile_batch(items, tex, korean):
+    """Render items into SVG text; returns a list of SVG strings or None per failed item."""
+    with tempfile.TemporaryDirectory(prefix="herdr-math-") as tmp:
+        source = Path(tmp) / "m.tex"
+        source.write_text(document(items, korean), encoding="utf8")
+        run = subprocess.run([tex["latex"], "-no-shell-escape", "-interaction=nonstopmode", "m.tex"],
+                             cwd=tmp, capture_output=True, timeout=TEX_TIMEOUT)
+        log = (Path(tmp) / "m.log").read_text(encoding="utf8", errors="replace") if (Path(tmp) / "m.log").exists() else ""
+        failed, current = set(), None
+        for line in log.splitlines():
+            marker = re.match(r"HERDRMATH:(\d+)", line)
+            if marker:
+                current = int(marker.group(1))
+            elif line.startswith("!"):
+                failed.add(current)
+        dvi = Path(tmp) / "m.dvi"
+        if None in failed or not dvi.exists():
+            return [None] * len(items), run.returncode
+        subprocess.run([tex["dvisvgm"], "--no-fonts", "--exact-bbox", "-p1-", "-o", "p%p.svg", "m.dvi"],
+                       cwd=tmp, capture_output=True, timeout=TEX_TIMEOUT)
+        pages = sorted(Path(tmp).glob("p*.svg"), key=lambda p: int(re.sub(r"\D", "", p.stem) or 0))
+        if len(pages) != len(items):
+            return [None] * len(items), 1
+        return [None if i in failed else page.read_text(encoding="utf8") for i, page in enumerate(pages)], 0
+
+
+def svg_metrics(text):
+    m = re.search(r"viewBox='([-\d.e]+) ([-\d.e]+) ([-\d.e]+) ([-\d.e]+)'", text) or \
+        re.search(r'viewBox="([-\d.e]+) ([-\d.e]+) ([-\d.e]+) ([-\d.e]+)"', text)
+    if not m:
+        return None
+    _, y, w, h = (float(v) for v in m.groups())
+    # preview's tight box puts the baseline at y = 0.
+    return {"w": round(w, 3), "h": round(h, 3), "depth": round(max(0.0, y + h), 3)}
+
+
+def render(items, cache, rel_cache, tex):
+    """Fill each item with its SVG path and size (in TeX points), or an error."""
+    todo = {}
+    for item in items:
+        key = hashlib.sha256(f"{RENDER_VERSION}\0{item['mode']}\0{item['tex']}".encode()).hexdigest()[:32]
+        item["key"] = key
+        svg, meta = cache / f"{key}.svg", cache / f"{key}.json"
+        if svg.exists() and meta.exists():
+            try:
+                item.update(json.loads(meta.read_text(encoding="utf8")))
+                os.utime(svg)
+                os.utime(meta)
+                continue
+            except (OSError, ValueError):
+                pass
+        if not balanced(item["tex"]):
+            item["error"] = "괄호나 환경의 짝이 맞지 않습니다"
+            continue
+        todo.setdefault(key, []).append(item)
+    if not todo:
+        return
+    if not tex.get("latex") or not tex.get("dvisvgm"):
+        for group in todo.values():
+            for item in group:
+                item["error"] = "latex 또는 dvisvgm을 찾을 수 없습니다"
+        return
+    unique = [group[0] for group in todo.values()]
+    korean = tex["kotex"] and any(re.search(r"[\u1100-\u11ff\u3130-\u318f\uac00-\ud7a3]", i["tex"]) for i in unique)
+    svgs, _ = compile_batch(unique, tex, korean)
+    if any(s is None for s in svgs):
+        # One broken formula must not hide the others: render the rest one by one.
+        retry = [i for i, s in enumerate(svgs) if s is None]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(retry))) as pool:
+            singles = pool.map(lambda i: compile_batch([unique[i]], tex, korean)[0][0], retry)
+            for i, result in zip(retry, singles):
+                svgs[i] = result
+    cache.mkdir(parents=True, exist_ok=True)
+    for item, svg in zip(unique, svgs):
+        metrics = svg_metrics(svg) if svg else None
+        group = todo[item["key"]]
+        if not metrics:
+            for member in group:
+                member["error"] = "LaTeX 렌더링 실패"
+            continue
+        metrics["svg"] = f"{rel_cache}/{item['key']}.svg"
+        write(cache / f"{item['key']}.svg", svg)
+        write(cache / f"{item['key']}.json", json.dumps(metrics))
+        for member in group:
+            member.update(metrics)
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf8", dir=path.parent, prefix=".tmp-", delete=False) as f:
+        f.write(text)
+        temp = Path(f.name)
+    temp.chmod(0o644)
+    temp.replace(path)
+
+
+def prune(root, cache):
+    keep = set()
+    for manifest in (root / "tabs").glob("*.json"):
+        keep.update(re.findall(r"cache/([0-9a-f]{32})\.svg", manifest.read_text(encoding="utf8", errors="replace")))
+    limit = time.time() - CACHE_DAYS * 86400
+    for path in cache.glob("*"):
+        try:
+            if path.stem not in keep and path.stat().st_mtime < limit:
+                path.unlink()
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------- Herdr
+
+def app_home():
+    if os.environ.get("HERDR_APP_HOME"):
+        return Path(os.environ["HERDR_APP_HOME"]).absolute()
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return (config / "herdr-app").absolute()
+
+
+def herdr_app(*args):
+    exe = shutil.which("herdr-app")
+    if not exe:
+        raise Failure("herdr-app 명령을 찾을 수 없습니다")
+    run = subprocess.run([exe, *args], capture_output=True, text=True, timeout=20)
+    try:
+        data = json.loads(run.stdout) if run.stdout.strip() else {}
+    except ValueError:
+        data = {"error": run.stdout.strip() or run.stderr.strip()}
+    if run.returncode or (isinstance(data, dict) and data.get("error")):
+        return None, (data.get("error") if isinstance(data, dict) else None) or run.stderr.strip() or f"exit {run.returncode}"
+    return data, None
+
+
+def locate(terminal):
+    """The tab and pane that show the terminal (a sub-agent without a pane uses its parent's)."""
+    listing, error = herdr_app("ls")
+    if error:
+        raise Failure(f"Herdr 앱에 연결할 수 없습니다: {error}")
+    parent = None
+    for space in listing.get("spaces", []):
+        for tab in space.get("tabs", []):
+            for entry in tab.get("terminals", []):
+                if entry.get("terminal") == terminal:
+                    if space.get("machine"):
+                        raise Failure("다른 머신의 공간에서는 패널을 열 수 없습니다")
+                    return tab["id"], entry.get("pane")
+                if terminal in entry.get("sub_agents", []) and parent is None:
+                    parent = (tab["id"], entry.get("pane"))
+    if parent:
+        return parent
+    raise Failure(f"Herdr 화면에서 터미널 {terminal}을 찾을 수 없습니다")
+
+
+def show(root, tab, pane, manifest):
+    registry_path = root / "panes.json"
+    try:
+        registry = json.loads(registry_path.read_text(encoding="utf8"))
+    except (OSError, ValueError):
+        registry = {}
+    known = registry.get(tab)
+    # The app does not list mod panes to scripts; renaming answers whether it still exists.
+    if known and herdr_app("do", "pane.rename", json.dumps({"pane": known, "name": "수식"}))[1] is None:
+        return known, False
+    before, _ = herdr_app("status")
+    args = {"direction": "right", "mod": MOD, "props": {"file": str(manifest)}}
+    if pane:
+        args["pane"] = pane
+    made, error = herdr_app("do", "pane.split", json.dumps(args, ensure_ascii=False))
+    if error:
+        raise Failure(f"수식 패널을 열지 못했습니다: {error}")
+    new_pane = made.get("pane")
+    if new_pane:
+        herdr_app("do", "pane.rename", json.dumps({"pane": new_pane, "name": "수식"}))
+        registry[tab] = new_pane
+        write(registry_path, json.dumps(registry, ensure_ascii=False, indent=1))
+    # Splitting focuses the new pane and shows its tab; give the person back what they were looking at.
+    before = before or {}
+    if before.get("focused_pane"):
+        herdr_app("do", "pane.focus", json.dumps({"pane": before["focused_pane"]}))
+    elif before.get("tab") and before.get("tab") != tab:
+        herdr_app("do", "tab.select", json.dumps({"id": before["tab"]}))
+    return new_pane, True
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="herdr-math", description="수식이 섞인 Markdown을 Herdr 패널에 렌더링합니다.")
+    parser.add_argument("file", nargs="?", help="Markdown 파일 (생략하거나 - 이면 표준 입력)")
+    parser.add_argument("--terminal", help="패널을 붙일 터미널 주소 (기본: $HC_TERMINAL_ID)")
+    parser.add_argument("--title", help="패널 제목 (기본: 파일 이름)")
+    parser.add_argument("--no-open", action="store_true", help="렌더링 결과만 쓰고 패널은 열지 않음")
+    parser.add_argument("--check", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    tex = {"latex": tool("latex"), "dvisvgm": tool("dvisvgm")}
+    if args.check:
+        missing = [name for name, path in tex.items() if not path]
+        if missing:
+            print("herdr-math: TeX 도구가 없어 수식은 원문으로 표시됩니다: " + ", ".join(missing), file=sys.stderr)
+        return 0
+    try:
+        if args.file and args.file != "-":
+            text = Path(args.file).read_text(encoding="utf8")
+            title = args.title or Path(args.file).name
+        else:
+            if sys.stdin.isatty():
+                raise Failure("Markdown 파일을 지정하거나 표준 입력으로 보내세요")
+            text = sys.stdin.read()
+            title = args.title or "수식"
+        if not text.strip():
+            raise Failure("입력이 비어 있습니다")
+        terminal = args.terminal or os.environ.get("HC_TERMINAL_ID")
+        if not args.no_open and not terminal:
+            raise Failure("Herdr 터미널 밖입니다. --terminal 주소를 지정하세요")
+        if terminal and "/" in terminal:
+            raise Failure("다른 머신의 터미널에서는 패널을 열 수 없습니다")
+        tab, pane = locate(terminal) if not args.no_open else (terminal or "default", None)
+
+        tex["kotex"] = has_package(tool("kpsewhich"), "kotex.sty")
+        root = app_home() / MOD
+        cache = root / "cache"
+        blocks = parse(text)
+        items = []
+        for block in blocks:
+            if block["type"] == "display":
+                block["mode"] = "display"
+                items.append(block)
+            elif block["type"] == "line":
+                for run in block["inlines"]:
+                    if run["t"] == "math":
+                        run["mode"] = "inline"
+                        items.append(run)
+        render(items, cache, f"{MOD}/cache", tex)
+        for item in items:
+            item.pop("key", None)
+            item.pop("mode", None)
+        failed = sum(1 for item in items if item.get("error"))
+        manifest = root / "tabs" / (re.sub(r"[^A-Za-z0-9_-]", "_", tab) + ".json")
+        write(manifest, json.dumps({"version": 1, "title": title, "at": int(time.time() * 1000),
+                                    "id": hashlib.sha256((text + str(time.time())).encode()).hexdigest()[:12],
+                                    "formulas": len(items), "failed": failed, "blocks": blocks},
+                                   ensure_ascii=False))
+        prune(root, cache)
+        where = ""
+        if not args.no_open:
+            new_pane, opened = show(root, tab, pane, manifest)
+            where = f" · 패널 {'열림' if opened else '갱신'} ({new_pane})"
+        print(f"herdr-math: 수식 {len(items)}개 렌더링{f', 실패 {failed}개(원문 표시)' if failed else ''}{where}")
+        print(manifest)
+        return 0
+    except Failure as error:
+        print(f"herdr-math: {error}", file=sys.stderr)
+        return 1
+    except (OSError, UnicodeDecodeError, subprocess.SubprocessError) as error:
+        print(f"herdr-math: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
