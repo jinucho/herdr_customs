@@ -9,7 +9,7 @@ Herdr 데스크톱 앱과 코어(`hc`), Python 3.11 이상, `node:sqlite`를 지
 ```sh
 git clone https://github.com/jinucho/herdr_customs.git
 cd herdr_customs
-git switch --detach v1.1.2
+git switch --detach v1.2.0
 ```
 
 | 장치 | 미리보기 | 적용 |
@@ -25,12 +25,12 @@ Windows에서는 기본 WSL 배포판으로 Ubuntu를 사용합니다. 다른 �
 
 ```sh
 git fetch origin --tags
-git switch --detach v1.1.2
+git switch --detach v1.2.0
 ```
 
 다른 장치의 에이전트에게는 이렇게 요청하면 됩니다.
 
-> https://github.com/jinucho/herdr_customs 의 v1.1.2를 이 장치의 Herdr에 설치하거나 업데이트해줘. 기존 체크아웃이 있으면 재사용하고, README에 따라 미리보기·적용·검증까지 해줘. 현재 역할별 모델과 추론 레벨은 유지해줘.
+> https://github.com/jinucho/herdr_customs 의 v1.2.0를 이 장치의 Herdr에 설치하거나 업데이트해줘. 기존 체크아웃이 있으면 재사용하고, README에 따라 미리보기·적용·검증까지 해줘. 현재 역할별 모델과 추론 레벨은 유지해줘.
 
 이 저장소에서 패치하고 현재 PC에 적용한 뒤 새 태그를 게시하는 절차는 [AGENTS.md](AGENTS.md)를 따릅니다.
 
@@ -46,6 +46,10 @@ git switch --detach v1.1.2
 - macOS: 수식이 섞인 Markdown을 터미널 옆 패널에 렌더링하는 `herdr-math 파일.md` (`$…$`, `$$…$$`; TeX Live의 `latex`·`dvisvgm` 필요, 없으면 원문 표시)
 
 이관 대상은 설정과 코드입니다. 다른 장치의 로그인, 기존 대화와 위임 작업, TPS DB는 해당 장치에 보관됩니다. Windows에서 새 Codex 위임을 처음 열 때 파일 링크 권한 오류가 발생하면 Windows 개발자 모드 또는 아래의 일회성 관리자 설정이 필요합니다. 기존 설정이 있는 PC는 만들어진 링크를 재사용합니다.
+
+## 위임 결과 확인
+
+Claude·Codex 자식이 최종 문서를 저장하면 메인에 위임 ID와 파일 경로가 전달됩니다. 짧은 완료·차단 보고도 같은 작업에 기록됩니다. 메인이 닫혔거나 승인을 기다리면 결과는 로컬에 보관됩니다. 메인에서 기존 위임 명령의 역할 대신 `results --continue <위임 ID> --cwd <프로젝트>`를 사용하면 보낸 보고와 미전달 보고를 함께 읽습니다. 같은 작업을 다시 맡길 때도 미전달 보고가 응답에 포함됩니다. agy는 기존 셸 보고 명령을 사용합니다.
 
 ## 소스와 로컬 설정
 

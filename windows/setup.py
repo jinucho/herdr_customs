@@ -33,7 +33,7 @@ def install_windows(source, distro, dry_run, apply_files, manage_layout):
     home, config, wsl_node = context
     hc = resolve("hc.exe", local/"Programs/herdr-core/hc.exe")
     desktop = resolve("herdr-app.exe",local/"Programs/herdr-app/herdr-app.exe")
-    node = resolve("node.exe")
+    node = str(Path(resolve("node.exe")).resolve())
     codex_install = roaming/"npm/node_modules/@openai/codex"
     codex = resolve("codex.exe",*codex_install.glob("node_modules/@openai/codex-win32-*/vendor/*/bin/codex.exe"))
     claude = resolve("claude.exe",Path.home()/".local/bin/claude.exe",

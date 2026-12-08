@@ -36,11 +36,12 @@ function prepare(role, task, resume = null, selection = null, conversation = nul
   let prompt = raw.slice(split+5).trim()
     .replaceAll("WSL의 ","Windows PowerShell에서 ")
     .replaceAll('"$HOME/.local/bin/herdr-delegate"', "& "+delegateCommand)
+    .replaceAll('"@BIN@/herdr-delegate"', "& "+delegateCommand)
     .replaceAll("@BIN@/herdr-delegate", "& "+delegateCommand);
   if (resume) prompt += "\n이 대화를 Herdr 메인으로 이어간다. 새 위임은 현재 터미널에서 시작하고 이전 대화의 터미널 주소는 재사용 전에 확인한다.";
   else if (!task) prompt += "\n역할 세션이 열렸습니다. 사용자가 작업을 입력할 때까지 기다리세요.";
   if(role==="main") prompt += "\n자식이 결과 문서 경로를 회신하면 해당 파일을 원본으로 삼는다. 검토에 필요한 부분을 읽고 그대로 채택할 때는 파일 복사로 반영한다. 전문을 다시 생성하지 않는다.";
-  if(role!=="main" && task) prompt += "\n문서 자체가 산출물인 경우 herdr_document의 save_document 도구에 최종 Markdown 전문을 한 번만 전달한다. 반환된 절대 경로와 핵심 변경·열린 결정만 부모에게 report하고 본문은 회신에 반복하지 않는다. 부모에게 채택 시 파일 복사 또는 필요한 부분만 수정하도록 알린다. 권한 또는 저장 오류는 차단 사유로 보고한다. 짧은 의견은 파일 없이 회신한다.";
+  if(role!=="main" && task) prompt += "\n문서 자체가 산출물인 경우 herdr_document의 save_document로 최종 문서를 저장한다. 경로는 Herdr가 부모에게 전달한다. 문서 없는 완료·차단은 report_status를 사용한다. pending이면 보고는 보관됐으며 메인이 results로 회수할 수 있다.";
   let argv;
   const provider = resume || (model.startsWith("gemini-") ? "agy" : model.startsWith("claude-") ? "claude" : model.startsWith("gpt-") ? "codex" : null);
   if (provider === "claude") {
@@ -52,7 +53,7 @@ function prepare(role, task, resume = null, selection = null, conversation = nul
       argv.push("--resume");
     } else {
       argv.push("--model",model,"--name","herdr-"+role,"--session-id",randomUUID());
-      if (header.includes("--permission-mode plan")) argv.push("--permission-mode","plan");
+      if (header.includes("--permission-mode plan")) argv.push("--permission-mode","plan","--disallowedTools","ExitPlanMode");
     }
   } else if (provider === "codex") {
     const cli = "@CODEX@";
