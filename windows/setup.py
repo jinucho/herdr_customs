@@ -5,6 +5,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
+import sys
 
 
 def resolve(name, *candidates):
@@ -40,7 +41,7 @@ def install_windows(source, distro, dry_run, apply_files, manage_layout):
     subprocess.run([node,"-e","new (require('node:sqlite').DatabaseSync)(':memory:').close()"],check=True)
     # Construct a full UNC name rather than assuming a Windows drive or WSL user.
     templates = "\\\\wsl.localhost\\"+distro+"\\"+"\\".join(PurePosixPath(config).parts[1:])+r"\herdr-core\templates"
-    markers = dict(APP=desktop,HC=hc,NODE=node,APP_HOME=str(app),BIN=home+"/.local/bin",
+    markers = dict(APP=desktop,HC=hc,NODE=node,PYTHON=sys.executable,APP_HOME=str(app),BIN=home+"/.local/bin",
                    WSL_HOME=home,WSL_NODE=wsl_node,DISTRO=distro,TEMPLATES=templates,
                    WSL_TPS=home+"/.local/share/herdr/tps/bin/herdr-tps.cjs",CODEX=codex,CLAUDE=claude)
     files = {}
@@ -56,6 +57,7 @@ def install_windows(source, distro, dry_run, apply_files, manage_layout):
     for name in ("herdr-document.cjs","herdr-work.cjs","herdr-tps.cjs","agy-tps.cjs"):
         add(app/name,source/"src/bin"/name)
     add(app/"windows-role.cjs",source/"windows/windows-role.cjs")
+    add(app/"herdr-quota.py",source/"src/bin/herdr-quota")
     layout=app/"layouts/role-workspace.json"
     first=not layout.exists()
     manage_layout(files,layout,source/"windows/layouts/role-workspace.json")

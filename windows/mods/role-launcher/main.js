@@ -17,9 +17,13 @@ const ROLES = [
   { id: "reviewer", label: "리뷰", model: "GPT-6 Astra", detail: "읽기 전용 · 새 독립 리뷰 세션" },
 ];
 
+function selectedSpace(f) {
+  return spaces().find(s => s.id === f?.space) ?? spaces().find(s => s.active);
+}
+
 function currentTarget() {
   const f = focused();
-  const space = spaces().find(s => s.id === f?.space) ?? spaces().find(s => s.active);
+  const space = selectedSpace(f);
   if (!space || (space.machine != null && space.machine !== "wsl")) return {error:"Windows 또는 WSL 작업 공간을 선택하세요."};
   const windows = space.machine == null;
   if (!windows && machines().find(m => m.name === "wsl")?.layout !== "ready") return { error: "WSL 연결을 기다리는 중입니다." };
@@ -36,13 +40,14 @@ export default class RoleLauncher extends View {
     this.message = "선택한 터미널의 현재 경로에서 새 역할 세션을 엽니다.";
     this.error = false;
     this.lastLaunch = 0;
-    this.quota = null;
-    this.refreshQuota(cx);
+    this.quota = {};
+    this.readingQuota = new Set();
     if (!checking()) {
+      this.refreshQuota(cx);
       this.refreshTps(cx);
       cx.timer.every(60000, cx => this.refreshTps(cx));
+      cx.timer.every(120000, cx => this.refreshQuota(cx));
     }
-    cx.timer.every(120000, cx => this.refreshQuota(cx));
     cx.spawn(async cx => {
       try {
         const r = await exec(MODEL_TOOL, ["list"], {on:"wsl",timeout:10000});
@@ -109,23 +114,30 @@ export default class RoleLauncher extends View {
   }
 
   refreshQuota(cx) {
-    if(this.readingQuota) return;
-    this.readingQuota = true;
-    cx.spawn(async cx => {
-      try {
-        const r = await exec("@BIN@/herdr-quota", [], {on:"wsl",timeout:13000});
-        this.quota = r.code === 0 ? JSON.parse(r.stdout) : {};
-      } catch (_) {
-        this.quota = {};
-      } finally {
-        this.readingQuota = false;
-        cx.notify();
-      }
-    });
+    for (const host of ["Windows", "WSL"]) {
+      if (this.readingQuota.has(host)) continue;
+      this.readingQuota.add(host);
+      cx.spawn(async cx => {
+        try {
+          const r = host === "Windows"
+            ? await exec("@PYTHON@", ["-B", "@APP_HOME@\\herdr-quota.py", "--claude-only", "@CLAUDE@"], {timeout:19000})
+            : await exec("@BIN@/herdr-quota", [], {on:"wsl",timeout:13000});
+          this.quota[host] = r.code === 0 ? JSON.parse(r.stdout) : {};
+        } catch (_) {
+          this.quota[host] = {};
+        } finally {
+          this.readingQuota.delete(host);
+          cx.notify();
+        }
+      });
+    }
   }
 
   quotaLabel(name, t) {
-    const record = this.quota?.[name];
+    const space = selectedSpace(focused());
+    const host = name === "Claude" && space && space.machine == null ? "Windows" : "WSL";
+    const quota = this.quota[host];
+    const record = quota?.[name];
     const now = Date.now()/1000;
     const windows = (record?.windows || []).filter(w => w && (w.reset > now || (name === "agy" && !w.reset && now-record.at < 600)));
     const stale = record?.at && now - record.at > 600;
@@ -134,8 +146,8 @@ export default class RoleLauncher extends View {
       return `${d.getMonth()+1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2,"0")}`;
     };
     const values = windows.map(w => `${w.label} ${w.left}%`).join(" · ");
-    const value = values ? values + (stale ? " (이전 기록)" : "") : this.quota ? "조회 불가" : "조회 중";
-    const detail = ["WSL 계정 잔여 한도", record?.at ? `확인 ${stamp(record.at)}` : "제공된 한도 정보가 없습니다.",
+    const value = values ? values + (stale ? " (이전 기록)" : "") : quota ? "조회 불가" : "조회 중";
+    const detail = [`${host} 계정 잔여 한도`, record?.at ? `확인 ${stamp(record.at)}` : "제공된 한도 정보가 없습니다.",
       ...windows.filter(w=>w.reset).map(w => `${w.label} 갱신 예정 ${stamp(w.reset)}`), "클릭하여 다시 확인"].join("\n");
     return Button.new(`quota-${name}`).h(26).px(6).text_size(11.5).text_color(t.foreground)
       .tooltip(detail).hover(s=>s.bg(t.hover)).on_click((_e,cx)=>this.refreshQuota(cx))

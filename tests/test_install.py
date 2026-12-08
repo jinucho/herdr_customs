@@ -1,6 +1,7 @@
 """Exercise the POSIX installer without modifying the developer's home or calling a model."""
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -16,6 +17,29 @@ import install
 
 @unittest.skipIf(os.name == "nt", "Run this test in WSL or macOS")
 class InstallTest(unittest.TestCase):
+    def test_standalone_claude_quota(self):
+        # Windows installs just this script, without the WSL configuration modules.
+        with tempfile.TemporaryDirectory() as tmp:
+            collector = Path(tmp)/"herdr-quota.py"
+            shutil.copyfile(ROOT/"src/bin/herdr-quota", collector)
+            cli = Path(tmp)/"fake claude"
+            cli.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys, time\n"
+                "request = json.loads(sys.stdin.readline())\n"
+                "assert request['request']['subtype'] == 'get_usage'\n"
+                "row = {'utilization': 27, 'resets_at': int(time.time()) + 3600}\n"
+                "reply = {'rate_limits': {'five_hour': row, 'seven_day': row}}\n"
+                "print(json.dumps({'type':'control_response', 'response':"
+                "{'request_id':request['request_id'], 'response':reply}}))\n")
+            cli.chmod(0o755)
+            raw = install.subprocess.check_output(
+                [sys.executable, "-I", str(collector), "--claude-only", str(cli)], timeout=20)
+            result = json.loads(raw)
+            self.assertEqual(list(result), ["Claude"])
+            self.assertEqual([(w["label"], w["left"]) for w in result["Claude"]["windows"]],
+                             [("5시간", 73), ("주간", 73)])
+
     def test_install_update_and_rollback(self):
         with tempfile.TemporaryDirectory(prefix="Herdr install ") as tmp:
             home = Path(tmp)/"home"

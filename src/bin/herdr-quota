@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 import asyncio
-import herdr_agy
 import datetime as dt
 import json
-import os
+import sys
+import tempfile
 import time
 from pathlib import Path
 
-
-from herdr_local import CLAUDE, CODEX
 
 def epoch(value):
     if isinstance(value, str):
@@ -23,12 +21,12 @@ def window(label, used, reset):
     return {"label": label, "left": round(100 - used), "reset": int(reset)}
 
 
-async def claude():
+async def claude(executable):
     proc = await asyncio.create_subprocess_exec(
-        CLAUDE, "-p", "--input-format", "stream-json",
+        executable, "-p", "--input-format", "stream-json",
         "--output-format", "stream-json", "--verbose", "--no-session-persistence",
         "--strict-mcp-config", "--tools", "", "--setting-sources", "",
-        "--disable-slash-commands", cwd="/tmp", stdin=-1, stdout=-1,
+        "--disable-slash-commands", cwd=tempfile.gettempdir(), stdin=-1, stdout=-1,
         stderr=asyncio.subprocess.DEVNULL)
     try:
         request = {"type": "control_request", "request_id": "quota", "request": {
@@ -55,8 +53,8 @@ async def claude():
         await proc.wait()
 
 
-async def codex():
-    proc = await asyncio.create_subprocess_exec(CODEX, "app-server",
+async def codex(executable):
+    proc = await asyncio.create_subprocess_exec(executable, "app-server",
         cwd=Path.home(), stdin=-1, stdout=-1, stderr=asyncio.subprocess.DEVNULL)
     async def send(message):
         proc.stdin.write((json.dumps(message)+"\n").encode())
@@ -91,7 +89,14 @@ async def codex():
 
 
 async def main():
-    replies = await asyncio.gather(asyncio.wait_for(claude(), 9), asyncio.wait_for(codex(), 8), asyncio.to_thread(herdr_agy.quota),
+    if len(sys.argv) == 3 and sys.argv[1] == "--claude-only":
+        print(json.dumps({"Claude": await asyncio.wait_for(claude(sys.argv[2]), 15)}))
+        return
+
+    import herdr_agy
+    from herdr_local import CLAUDE, CODEX
+
+    replies = await asyncio.gather(asyncio.wait_for(claude(CLAUDE), 9), asyncio.wait_for(codex(CODEX), 8), asyncio.to_thread(herdr_agy.quota),
                                   return_exceptions=True)
     result = {name: reply for name, reply in zip(("Claude", "Codex", "agy"), replies)
               if isinstance(reply, dict)}

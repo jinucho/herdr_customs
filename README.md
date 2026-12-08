@@ -9,7 +9,7 @@ Herdr 데스크톱 앱과 코어(`hc`), Python 3.11 이상, `node:sqlite`를 지
 ```sh
 git clone https://github.com/jinucho/herdr_customs.git
 cd herdr_customs
-git switch --detach v1.1.1
+git switch --detach v1.1.2
 ```
 
 | 장치 | 미리보기 | 적용 |
@@ -25,12 +25,12 @@ Windows에서는 기본 WSL 배포판으로 Ubuntu를 사용합니다. 다른 �
 
 ```sh
 git fetch origin --tags
-git switch --detach v1.1.1
+git switch --detach v1.1.2
 ```
 
 다른 장치의 에이전트에게는 이렇게 요청하면 됩니다.
 
-> https://github.com/jinucho/herdr_customs 의 v1.1.1을 이 장치의 Herdr에 설치하거나 업데이트해줘. 기존 체크아웃이 있으면 재사용하고, README에 따라 미리보기·적용·검증까지 해줘. 현재 역할별 모델과 추론 레벨은 유지해줘.
+> https://github.com/jinucho/herdr_customs 의 v1.1.2를 이 장치의 Herdr에 설치하거나 업데이트해줘. 기존 체크아웃이 있으면 재사용하고, README에 따라 미리보기·적용·검증까지 해줘. 현재 역할별 모델과 추론 레벨은 유지해줘.
 
 이 저장소에서 패치하고 현재 PC에 적용한 뒤 새 태그를 게시하는 절차는 [AGENTS.md](AGENTS.md)를 따릅니다.
 
@@ -41,6 +41,7 @@ git switch --detach v1.1.1
 - Claude Code·Codex·agy 메인 대화 이어가기와 위임 작업의 기존 세션 재사용·재개
 - 위임 문서 파일 전달과 Codex 위임 대화의 전용 저장소
 - CLI 사용 한도와 최근 7일 TPS 보고서, Claude 내부 서브에이전트 집계
+- Windows 앱에서 Claude 잔여량은 선택한 공간의 Windows 또는 WSL 계정 기준으로 표시
 - Windows에서 WSL 홈으로 새 공간 또는 탭 열기
 - macOS: 수식이 섞인 Markdown을 터미널 옆 패널에 렌더링하는 `herdr-math 파일.md` (`$…$`, `$$…$$`; TeX Live의 `latex`·`dvisvgm` 필요, 없으면 원문 표시)
 
