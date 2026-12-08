@@ -9,6 +9,15 @@ const {spawnSync,execFile} = require("node:child_process");
 const {test} = require("node:test");
 const work = require(path.resolve(process.env.HERDR_TEST_WORK || path.join(__dirname,"../src/bin/herdr-work.cjs")));
 
+test("native macOS Claude identity uses the versioned foreground process and launcher", {skip:process.platform!=="darwin"}, () => {
+  const info={foreground:{name:"2.1.339",pid:44,argv:["/Users/test/.local/bin/claude","--resume"]},status:{app:"claude-code"}};
+  assert.equal(work.agentIdentity(info),"claude:44");
+  for(const change of [{argv:["/usr/bin/zsh"]},{argv:["claude"]},{argv:[]},{pid:0},{name:"python"}]){
+    assert.equal(work.agentIdentity({...info,foreground:{...info.foreground,...change}}),null);
+  }
+  assert.equal(work.agentIdentity({...info,status:{app:"codex"}}),null);
+});
+
 test("delegated reports survive blocked, replaced and resumed parents", async t => {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"Herdr reports "));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

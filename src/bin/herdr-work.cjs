@@ -45,6 +45,13 @@ function agentIdentity(info) {
   const app=(info.status?.app || "").toLowerCase().replace(/\.exe$/,"").replace(/^claude-code$/,"claude");
   const providers=["claude","codex","agy"];
   if(providers.includes(name)) return pid ? name+":"+pid : null;
+  // macOS hc can report the native executable's version as its foreground
+  // name while argv[0] still points at the Claude launcher.
+  if(process.platform==="darwin" && app==="claude" && /^\d+\.\d+\.\d+$/.test(name)){
+    const launcher=info.foreground.argv?.[0];
+    if(Number.isSafeInteger(pid) && pid>0 && typeof launcher==="string" &&
+       path.isAbsolute(launcher) && path.basename(launcher)==="claude") return "claude:"+pid;
+  }
   if(!providers.includes(app)) return null;
   if(process.platform==="win32" && ["cmd","pwsh","powershell","node"].includes(name)){
     if(!Number.isSafeInteger(pid) || pid<=0) return null;
