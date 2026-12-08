@@ -53,7 +53,6 @@ function prepare(role, task, resume = null, selection = null, conversation = nul
       argv.push("--resume");
     } else {
       argv.push("--model",model,"--name","herdr-"+role,"--session-id",randomUUID());
-      if (header.includes("--permission-mode plan")) argv.push("--permission-mode","plan","--disallowedTools","ExitPlanMode");
     }
   } else if (provider === "codex") {
     const cli = "@CODEX@";
@@ -62,16 +61,9 @@ function prepare(role, task, resume = null, selection = null, conversation = nul
     argv = resume ? [cli,"resume","--no-daemon"] : [cli,"--no-daemon","--model",model,"--sandbox",sandbox,"--ask-for-approval","on-request"];
     argv.push("-c","developer_instructions="+JSON.stringify(prompt));
   } else if(provider==="agy"){
-    const home=require("node:os").homedir();
     const cli=findAgy();
     if(task) prompt=prompt.replace(/문서 자체가 산출물인 경우 herdr_document[^\n]+/g,"문서 산출물은 agy 아티팩트에 저장하고 실제 경로를 메인에 보고한다.");
-    const name="herdr-"+role+"-"+require("node:crypto").createHash("sha256").update(prompt).digest("hex").slice(0,12);
-    const dir=path.join(home,".gemini","config","agents",name);
-    fs.mkdirSync(dir,{recursive:true});
-    const dest=path.join(dir,"agent.md"), body="---\nname: "+name+"\ndescription: Herdr "+role+" role\n---\n"+prompt+"\n";
-    if(!fs.existsSync(dest)||fs.readFileSync(dest,"utf8")!==body){
-      const stage=dest+"."+randomUUID();fs.writeFileSync(stage,body);fs.renameSync(stage,dest);
-    }
+    const name=require("./herdr-policy.cjs").agyAgent(role,prompt);
     argv=resume ? [cli,"--conversation",conversation,"--agent",name] : [cli,"--model",model,"--agent",name];
     if(!resume && header.includes("--mode plan")) argv.push("--mode","plan");
     if(task) argv.push("--prompt-interactive");
@@ -95,7 +87,7 @@ function prepare(role, task, resume = null, selection = null, conversation = nul
 }
 
 function delegate(args) {
-  return require("./herdr-work.cjs").run(args,{hc,prepare});
+  return require("./herdr-work.cjs").run(args,{hc,prepare,codex:"@CODEX@"});
 }
 try {
   const [action,...args]=process.argv.slice(2);
@@ -106,9 +98,11 @@ try {
     const resume=flag==="--resume" && (args.length===3 && ["claude","codex"].includes(value)
       || args.length===5 && value==="agy" && next==="--conversation");
     if (!fresh && !override && !resume) throw Error("Invalid role arguments");
-    const [exe,...argv]=prepare(role,null,resume?value:null,override?{model:value,effort:last}:null,resume?last:null);
+    const raw=prepare(role,null,resume?value:null,override?{model:value,effort:last}:null,resume?last:null);
+    const launch=require("./herdr-policy.cjs").launchPolicy({role,argv:raw,cwd:process.cwd(),codex:"@CODEX@",materialize:action!=="check"});
+    const [exe,...argv]=launch.argv;
     if(action==="check") {console.log("ok"); return;}
-    const result=spawnSync(exe,argv,{stdio:"inherit",cwd:process.cwd()});
+    const result=spawnSync(exe,argv,{stdio:"inherit",cwd:launch.cwd,env:{...process.env,...launch.env}});
     if(result.error) throw result.error;
     process.exitCode=result.status ?? 1;
   }

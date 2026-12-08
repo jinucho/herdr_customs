@@ -13,34 +13,6 @@ from herdr_local import CONFIG, NODE, CLAUDE, CODEX, FRESH
 ROLES = {'main', 'code', 'planner', 'architect', 'reviewer'}
 
 
-def codex_supports_permission_profiles(executable):
-    import subprocess
-    try:
-        help_text = subprocess.run([executable, 'sandbox', '--help'], capture_output=True, text=True, timeout=15).stdout
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return '--permission-profile' in help_text
-
-
-def avoid_needless_approvals(argv, provider):
-    """Remove approval prompts that protect nothing, without letting a role change more."""
-    if provider == 'codex' and '--sandbox' in argv:
-        i = argv.index('--sandbox')
-        # The legacy read-only sandbox also blocks the network, so every curl a reviewer
-        # runs asks for approval. A profile extending :read-only keeps writes blocked and
-        # allows the network. Codex without profiles would ignore these keys and fall back
-        # to the configured sandbox, so keep the legacy flag there.
-        if argv[i + 1:i + 2] == ['read-only'] and codex_supports_permission_profiles(argv[0]):
-            argv[i:i + 2] = ['-c', 'permissions.herdr-readonly-net.extends=":read-only"',
-                             '-c', 'permissions.herdr-readonly-net.network.enabled=true',
-                             '-c', 'default_permissions="herdr-readonly-net"']
-    elif provider == 'claude' and '--permission-mode' in argv:
-        i = argv.index('--permission-mode')
-        # A planner only reports; leaving plan mode would just show a "ready to code?" prompt.
-        if argv[i + 1:i + 2] == ['plan'] and not any(x.startswith(('--disallowedTools', '--disallowed-tools')) for x in argv):
-            argv[i + 2:i + 2] = ['--disallowedTools', 'ExitPlanMode']
-
-
 def build_command(role, task=None, resume=None, model=None, effort=None, conversation=None):
     if role not in ROLES:
         raise ValueError('Unknown role')
@@ -77,8 +49,6 @@ def build_command(role, task=None, resume=None, model=None, effort=None, convers
     if not resume and any(x in argv for x in ('resume', 'fork', '--resume', '--continue', '-r')):
         raise ValueError('Role buttons must open a fresh session')
     provider = Path(argv[0]).name
-    if not resume:
-        avoid_needless_approvals(argv, provider)
     if role == 'main':
         instructions += '\n자식이 결과 문서 경로를 회신하면 해당 파일을 원본으로 삼는다. 검토에 필요한 부분을 읽고 그대로 채택할 때는 파일 복사로 반영한다. 전문을 다시 생성하지 않는다.'
     elif task is not None and provider == 'agy':
@@ -150,6 +120,11 @@ def main():
             import subprocess
             sys.exit(subprocess.call([executable(), 'conversations', 'list', '--sort', 'age', '--limit', '0']))
         argv = build_command(args.role, args.task, args.resume, args.model, args.effort, args.conversation)
+        import subprocess
+        request = dict(role=args.role, argv=argv, cwd=os.getcwd(), codex=CODEX,
+                       hasTask=args.task is not None, materialize=not args.check)
+        policy = Path(__file__).with_name('herdr-policy.cjs')
+        launch = json.loads(subprocess.check_output([NODE, str(policy)], input=json.dumps(request), text=True))
         if args.check:
             if args.resume:
                 print(json.dumps({'ok': True, 'role': args.role, 'resume': args.resume, 'fresh_session': False}))
@@ -157,7 +132,8 @@ def main():
             model_flag = '--model' if '--model' in argv else '-m'
             print(json.dumps({'ok': True, 'role': args.role, 'model': argv[argv.index(model_flag) + 1], 'fresh_session': True}))
             return
-        os.execv(argv[0], argv)
+        os.chdir(launch['cwd'])
+        os.execve(launch['argv'][0], launch['argv'], {**os.environ, **launch['env']})
     except (OSError, ValueError, KeyError) as error:
         print(f'Herdr role session: {error}', file=sys.stderr)
         sys.exit(1)

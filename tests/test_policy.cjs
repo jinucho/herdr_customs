@@ -1,0 +1,189 @@
+const {test} = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const {spawnSync} = require("node:child_process");
+const {launchPolicy} = require("../src/bin/herdr-policy.cjs");
+const work = require("../src/bin/herdr-work.cjs");
+
+function fixture(t) {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"Herdr policy "));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const cwd=path.join(root,"source files");
+  fs.mkdirSync(cwd);
+  return {cwd,store:path.join(root,"state","delegations"),id:"a1234"};
+}
+
+test("fresh, delegated and resumed sessions resolve policy from role and host",t=>{
+  const req=fixture(t);
+  for(const provider of ["claude","codex","agy"]) for(const role of ["main","code","planner","architect","reviewer"]) {
+    const verify=!["main","code"].includes(role);
+    const legacy=provider==="codex" ? ["--sandbox","read-only","--ask-for-approval","on-request",
+      "-c",'default_permissions="herdr-readonly-net"'] : provider==="claude" ?
+      ["--session-id","a20a12b0-a966-4e40-9740-8204bda67fe0","--permission-mode","manual"] : ["--mode","accept-edits"];
+    const spec=[provider,...legacy,"--model","preferred-model"];
+    for(const route of ["direct","delegate","resume"]){
+      const hasTask=route!=="direct";
+      const argv=hasTask ? work.argsFor({provider,spec:JSON.stringify(spec)},route==="resume",
+        "a20a12b0-a966-4e40-9740-8204bda67fe0","--sandbox",null) : spec;
+      const plan=launchPolicy({...req,role,argv,hasTask,materialize:false});
+      const args=plan.argv;
+      if(hasTask) assert.equal(args.at(-1),"--sandbox");
+      assert.ok(args.includes("preferred-model"));
+      assert.ok(!args.includes("on-request") && !args.includes('default_permissions="herdr-readonly-net"'));
+      assert.ok(path.isAbsolute(plan.env.HERDR_SCRATCH_DIR));
+      if(provider==="codex") {
+        assert.equal(args.includes("--approve-for-me"),!verify);
+        assert.equal(args.includes('default_permissions="herdr-verify"'),verify);
+      }else{
+        const mode = provider==="agy" && verify ? (role==="planner"?"plan":"accept-edits") : "auto";
+        assert.equal(args[args.indexOf(provider==="claude"?"--permission-mode":"--mode")+1],mode);
+        assert.equal(args.includes("herdr-host"),provider==="claude" && verify);
+        if(provider==="claude") assert.ok(!args.includes("--add-dir"));
+        if(provider==="agy"){
+          const settings=JSON.parse(args[args.indexOf("--settings")+1]);
+          assert.equal(settings.enableTerminalSandbox,true);
+          assert.equal(plan.cwd,fs.realpathSync.native(req.cwd));
+          if(verify) assert.ok(settings.permissions.deny.includes("write_file("+plan.env.HERDR_SOURCE_DIR+")"));
+        }
+      }
+    }
+  }
+});
+
+test("real Codex sandbox permits verification and rejects a source edit",
+ {skip:!process.env.HERDR_TEST_SANDBOX},t=>{
+  const req=fixture(t);
+  fs.writeFileSync(path.join(req.cwd,"original"),"original");
+  for(const provider of ["claude","codex"]){
+    const p=launchPolicy({...req,role:"reviewer",argv:[provider]});
+    const args=provider==="codex"
+      ? ["sandbox","-P","herdr-verify",...p.argv.slice(1,p.argv.indexOf('-c',p.argv.indexOf('permissions.herdr-verify.network.enabled=true')+1))]
+      : p.argv.slice(1,p.argv.indexOf("--"));
+    const result=spawnSync("codex",[...args,"--",process.execPath,"-e",`
+      const fs=require("fs"),path=require("path"),assert=require("assert/strict");
+      assert.equal(fs.readFileSync("original","utf8"),"original");
+      assert.throws(()=>fs.writeFileSync("original","changed"),e=>["EPERM","EACCES"].includes(e.code));
+      fs.writeFileSync(path.join(process.env.HERDR_SCRATCH_DIR,"result"),"42");
+    `],{cwd:req.cwd,env:{...process.env,...p.env},encoding:"utf8",timeout:20000});
+    assert.equal(result.status,0,result.stderr);
+    assert.equal(fs.readFileSync(path.join(p.env.HERDR_SCRATCH_DIR,"result"),"utf8"),"42");
+  }
+});
+
+test("agy host relays only Herdr requests bound to the role and project",t=>{
+  const {cwd,store}=fixture(t);
+  const root=path.dirname(store), bin=path.join(root,"bin");
+  fs.mkdirSync(bin,{recursive:true});
+  const relay=path.join(bin,"herdr-relay.cjs");
+  fs.copyFileSync(require.resolve("../src/bin/herdr-relay.cjs"),relay);
+  const stub='console.log(JSON.stringify({args:JSON.parse(require("node:fs").readFileSync(0,"utf8")),relay:!!process.env.HERDR_AGY_RELAY}))';
+  if(process.platform==="win32") fs.writeFileSync(path.join(bin,"windows-role.cjs"),stub);
+  else fs.writeFileSync(path.join(bin,"herdr-delegate"),"#!/usr/bin/env node\n"+stub,{mode:0o700});
+  const input=path.join(cwd,"task.txt");
+  fs.writeFileSync(input,"task with spaces");
+  for(const role of ["main","reviewer"]){
+    const dir=fs.mkdtempSync(path.join(root,"relay-"));
+    const provider=`
+      const {request}=require(process.argv[1]), assert=require("node:assert/strict");
+      const send=args=>request(process.env.HERDR_AGY_RELAY,args);
+      if(process.argv[2]==="main"){
+        const r=send(["code","--cwd",".","--task-file","task.txt"]);
+        assert.equal(r.relay,false);
+        assert.deepEqual(r.args.slice(-5),["code","--cwd",process.cwd(),"--task","task with spaces"]);
+        assert.throws(()=>send(["code","--cwd","..","--task","x"]),/프로젝트/);
+      }else{
+        assert.equal(send(["report","done"]).args.at(-1),"done");
+        assert.throws(()=>send(["code","--task","x"]),/회신/);
+      }`;
+    const result=spawnSync(process.execPath,[relay,role,cwd,dir,process.execPath,"-e",provider,relay,role],
+      {cwd,encoding:"utf8",timeout:15000});
+    assert.equal(result.status,0,result.stderr);
+    assert.ok(!fs.existsSync(dir));
+  }
+});
+
+test("verification rejects historical overrides and a state path pointing into the project",t=>{
+  const req=fixture(t);
+  const p=launchPolicy({...req,role:"reviewer",argv:["codex","--sandbox=danger-full-access",
+    "-c",'approval_policy="on-request"',"--yolo"],materialize:false});
+  assert.ok(!p.argv.includes("--yolo") && !p.argv.includes("--sandbox=danger-full-access"));
+  assert.ok(!p.argv.includes('approval_policy="on-request"'));
+  const symlink=path.dirname(req.store);
+  fs.symlinkSync(req.cwd,symlink,process.platform==="win32"?"junction":"dir");
+  assert.throws(()=>launchPolicy({...req,role:"reviewer",argv:["codex"],materialize:false}),/overlaps/);
+});
+
+test("agy resumes the original work before its full-text index catches up",t=>{
+  const {cwd,store}=fixture(t);
+  fs.mkdirSync(store,{recursive:true});
+  const {DatabaseSync}=require("node:sqlite");
+  const {randomUUID}=require("node:crypto");
+  const db=new DatabaseSync(path.join(store,"conversation_summaries.db"));
+  db.exec("CREATE TABLE conversation_summaries(conversation_id TEXT,workspace_uris TEXT)");
+  const id="a0b1c2d3", session=randomUUID();
+  for(const [key,folder,messageId] of [[session,cwd,id],[randomUUID(),store,id],[randomUUID(),cwd,"a0a0a0a0"]]){
+    db.prepare("INSERT INTO conversation_summaries VALUES(?,?)").run(key,JSON.stringify([require("node:url").pathToFileURL(folder).href]));
+    const logs=path.join(store,"brain",key,".system_generated","logs");
+    fs.mkdirSync(logs,{recursive:true});
+    fs.writeFileSync(path.join(logs,"transcript.jsonl"),JSON.stringify({type:"USER_INPUT",content:
+      "<USER_REQUEST>\n메인에서 위임한 작업입니다.\ndelegation_id: "+messageId+"\nrole: reviewer\n\nresume test"}));
+  }
+  db.close();
+  const real=fs.realpathSync.native(cwd);
+  const matches=work.agyHistory(process.platform==="win32"?real.toLowerCase():real,id,store);
+  assert.deepEqual(matches.map(v=>v.session),[session]);
+});
+
+test("a saved Herdr agy role gets the native terminal tool when relaunched",t=>{
+  const req=fixture(t), home=path.dirname(req.store), prev="herdr-reviewer-123456789abc";
+  const dir=path.join(home,".gemini","config","agents",prev);
+  fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(path.join(dir,"agent.md"),"---\nname: "+prev+"\n---\noriginal role instructions\n");
+  const policy=require.resolve("../src/bin/herdr-policy.cjs");
+  const out=spawnSync(process.execPath,[policy],{encoding:"utf8",env:{...process.env,HOME:home,USERPROFILE:home},
+    input:JSON.stringify({...req,role:"reviewer",argv:["agy","--agent",prev]})});
+  assert.equal(out.status,0,out.stderr);
+  const {argv}=JSON.parse(out.stdout);
+  const name=argv[argv.indexOf("--agent")+1];
+  const definition=fs.readFileSync(path.join(home,".gemini","config","agents",name,"agent.md"),"utf8");
+  assert.match(definition,/tools:.*run_command/);
+  assert.match(definition,/commandExecutionPolicy: sandbox/);
+  assert.match(definition,/original role instructions/);
+});
+
+test("Windows role adapter passes the resolved command and environment to the native launcher",t=>{
+  const {cwd,store}=fixture(t);
+  const bin=path.dirname(store),home=path.join(bin,"home");
+  fs.mkdirSync(path.join(home,".local","bin"),{recursive:true});
+  const claude=path.join(bin,"claude.exe"),codex=path.join(bin,"codex.exe");
+  for(const file of [claude,codex,path.join(home,".local","bin","agy.exe")]) fs.writeFileSync(file,"");
+  for(const module of ["herdr-policy.cjs","herdr-relay.cjs"])
+    fs.copyFileSync(path.join(__dirname,"../src/bin",module),path.join(bin,module));
+  const adapter=path.join(bin,"windows-role.cjs"), stub=path.join(bin,"capture.cjs");
+  const values={TEMPLATES:bin,CLAUDE:claude,CODEX:codex};
+  const source=fs.readFileSync(path.join(__dirname,"../windows/windows-role.cjs"),"utf8");
+  fs.writeFileSync(adapter,source.replace(/@(TEMPLATES|CLAUDE|CODEX)@/g,(_,key)=>JSON.stringify(values[key]).slice(1,-1)));
+  fs.writeFileSync(stub,`
+    const cp=require("node:child_process");
+    cp.spawnSync=(exe,argv,opts)=>{
+      if(argv[0]==="sandbox" && argv[1]==="--help") return {status:0,stdout:"--permission-profile"};
+      console.log(JSON.stringify({exe,argv,cwd:opts.cwd,source:opts.env.HERDR_SOURCE_DIR}));
+      return {status:0};
+    };`);
+  const env={...process.env,HOME:home,USERPROFILE:home,LOCALAPPDATA:path.join(home,"local")};
+  for(const [role,model,args,expected] of [
+    ["main","gpt-test",[],"--approve-for-me"],["main","gpt-test",["--resume","codex"],"resume"],
+    ["planner","claude-test",[],"herdr-host"],["reviewer","gemini-test",[],"accept-edits"]
+  ]){
+    fs.writeFileSync(path.join(bin,role+".md"),"---\ncommand: cli --model "+model+" --sandbox read-only\n---\nrole notes");
+    const r=spawnSync(process.execPath,["-r",stub,adapter,"open",role,...args],{cwd,env,encoding:"utf8",timeout:10000});
+    assert.equal(r.status,0,r.stderr);
+    const launch=JSON.parse(r.stdout);
+    assert.equal(launch.source,fs.realpathSync.native(cwd));
+    assert.equal(launch.cwd,launch.source);
+    assert.ok(launch.argv.includes(expected));
+    if(process.platform==="win32" && role==="planner") assert.ok(launch.argv.includes("--headless"));
+  }
+});

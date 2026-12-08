@@ -88,41 +88,6 @@ class InstallTest(unittest.TestCase):
                 for mod in (app/"mods").glob("*/main.js"):
                     install.subprocess.run(["node","--input-type=module","--check"],input=mod.read_bytes(),check=True)
 
-    def test_role_sessions_skip_needless_approvals(self):
-        import runpy, types
-        # The installer generates herdr_local; the helpers under test do not use it.
-        local = types.SimpleNamespace(CONFIG=Path(), NODE="node", CLAUDE="claude", CODEX="codex", FRESH=[])
-        with patch.dict(sys.modules, {"herdr_local": local}):
-            role_session = runpy.run_path(str(ROOT/"src/bin/herdr-role-session"), run_name="role_session_test")
-        harden = role_session["avoid_needless_approvals"]
-        with tempfile.TemporaryDirectory() as tmp:
-            modern, legacy = Path(tmp)/"codex-new", Path(tmp)/"codex-old"
-            modern.write_text("#!/bin/sh\necho '  -P, --permission-profile <NAME>'\n")
-            legacy.write_text("#!/bin/sh\necho usage\n")
-            for path in (modern, legacy):
-                path.chmod(0o755)
-            argv = [str(modern), "--model", "m", "--sandbox", "read-only", "--ask-for-approval", "on-request"]
-            harden(argv, "codex")
-            self.assertNotIn("--sandbox", argv)
-            self.assertIn('default_permissions="herdr-readonly-net"', argv)
-            self.assertIn('permissions.herdr-readonly-net.extends=":read-only"', argv)
-            # Without permission profiles the keys would be ignored, so keep the read-only flag.
-            argv = [str(legacy), "--sandbox", "read-only"]
-            harden(argv, "codex")
-            self.assertEqual(argv, [str(legacy), "--sandbox", "read-only"])
-            # Writable sandboxes are left alone.
-            argv = [str(modern), "--sandbox", "workspace-write"]
-            harden(argv, "codex")
-            self.assertEqual(argv, [str(modern), "--sandbox", "workspace-write"])
-        argv = ["claude", "--model", "m", "--permission-mode", "plan", "--name", "herdr-planner"]
-        harden(argv, "claude")
-        self.assertEqual(argv[3:7], ["--permission-mode", "plan", "--disallowedTools", "ExitPlanMode"])
-        harden(argv, "claude")
-        self.assertEqual(argv.count("--disallowedTools"), 1)
-        argv = ["claude", "--model", "m", "--name", "herdr-code"]
-        harden(argv, "claude")
-        self.assertEqual(argv, ["claude", "--model", "m", "--name", "herdr-code"])
-
     def test_math_markdown_split(self):
         import runpy
         math = runpy.run_path(str(ROOT/"src/bin/herdr-math"), run_name="herdr_math_test")

@@ -75,6 +75,8 @@ def install(source, dry_run, backend=False):
             compile(content, name, "exec")
         add(bin_dir / name, content, 0o755)
 
+    add(bin_dir / "herdr-policy.cjs", (source / "src/bin/herdr-policy.cjs").read_text(encoding="utf8"))
+    add(bin_dir / "herdr-relay.cjs", (source / "src/bin/herdr-relay.cjs").read_text(encoding="utf8"))
     add(bin_dir / "herdr-work.cjs", (source / "src/bin/herdr-work.cjs").read_text(encoding="utf8"))
     add(bin_dir / "herdr_agy.py", (source / "src/bin/herdr_agy.py").read_text(encoding="utf8"))
     add(bin_dir / "herdr_effort.py", (source / "src/bin/herdr_effort.py").read_text(encoding="utf8"))

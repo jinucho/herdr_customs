@@ -1,6 +1,5 @@
 """Optional Antigravity CLI integration for the local Herdr role tools."""
 import datetime
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -55,12 +54,7 @@ def quota():
 
 
 def agent_args(role, instructions, task):
-    name = "herdr-"+role+"-"+hashlib.sha256(instructions.encode()).hexdigest()[:12]
-    dest = Path.home()/".gemini/config/agents"/name/"agent.md"
-    content = f"---\nname: {name}\ndescription: Herdr {role} role\n---\n"+instructions+"\n"
-    if not dest.exists() or dest.read_text(encoding="utf8") != content:
-        dest.parent.mkdir(parents=True,exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode="w",encoding="utf8",dir=dest.parent,delete=False) as f:
-            f.write(content)
-        os.replace(f.name,dest)
+    from herdr_local import NODE
+    policy = Path(__file__).with_name("herdr-policy.cjs")
+    name = subprocess.check_output([NODE, str(policy), "--agy-agent", role], input=instructions, text=True)
     return ["--agent",name]+(["--prompt-interactive"] if task is not None else [])

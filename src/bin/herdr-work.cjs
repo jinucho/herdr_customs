@@ -42,7 +42,7 @@ function tx(db,fn) {
 function agentIdentity(info) {
   const name=path.basename(info.foreground?.name || "").toLowerCase().replace(/\.exe$/,"");
   const pid=info.foreground?.pid;
-  const app=(info.status?.app || "").toLowerCase().replace(/\.exe$/,"").replace(/^claude-code$/,"claude");
+  const app=(info.status?.app || "").toLowerCase().replace(/\.exe$/,"").replace(/^claude-code$/,"claude").replace(/^antigravity$/,"agy");
   const providers=["claude","codex","agy"];
   if(providers.includes(name)) return pid ? name+":"+pid : null;
   // macOS hc can report the native executable's version as its foreground
@@ -64,7 +64,7 @@ $proc=$procs | Where-Object ProcessId -eq ([int]$env:HERDR_FOREGROUND_PID)
 for($i=0;$proc -and $i -lt 5;$i++){
   if($proc.Name -eq ($env:HERDR_PROVIDER+'.exe')){Write-Output $proc.ProcessId; break}
   if($proc.Name -eq 'node.exe'){
-    if($proc.CommandLine -notmatch '(windows-role\.cjs"?\s+"?open\b|herdr-work\.cjs"?\s+"?--private-codex\b)'){break}
+    if($proc.CommandLine -notmatch '(herdr-relay\.cjs"?\s|herdr-policy\.cjs"?\s+"?--env\b|windows-role\.cjs"?\s+"?open\b|herdr-work\.cjs"?\s+"?--private-codex\b)'){break}
   } elseif($proc.Name -notin @('cmd.exe','pwsh.exe','powershell.exe')){break}
   $children=@($procs | Where-Object { $_.ParentProcessId -eq $proc.ProcessId -and $_.Name -notin @('conhost.exe','OpenConsole.exe') })
   if($children.Count -ne 1){break}
@@ -81,7 +81,7 @@ for($i=0;$proc -and $i -lt 5;$i++){
   return ["node","bun"].includes(name) && pid ? app+":"+pid : null;
 }
 function sessionProvider(argv) {
-  const provider=path.basename(argv[0]).replace(/\.exe$/i,"");
+  const provider=path.basename(argv[0]).toLowerCase().replace(/\.exe$/,"");
   if(!["claude","codex","agy"].includes(provider)) throw Error("Unsupported child CLI");
   return provider;
 }
@@ -205,13 +205,14 @@ function claudeHistory(cwd,id=null) {
   }
   return matches;
 }
-function agyHistory(cwd,id) {
-  const root=path.join(os.homedir(),".gemini","antigravity-cli");
+function agyHistory(cwd,id,root=path.join(os.homedir(),".gemini","antigravity-cli")) {
   const file=path.join(root,"conversation_summaries.db");
   if(!fs.existsSync(file)) return [];
   const db=new DatabaseSync(file,{readOnly:true});
   try {
-    const history=db.prepare("SELECT DISTINCT c.conversation_id AS session,c.workspace_uris FROM conversation_summaries c JOIN conversations_fts f USING(conversation_id) WHERE instr(f.user_body,?)>0").all("delegation_id: "+id);
+    // agy may checkpoint the summary before indexing the first turn in FTS.
+    // Confirm the work ID against the initial user turn of same-project sessions.
+    const history=db.prepare("SELECT conversation_id AS session,workspace_uris FROM conversation_summaries").all();
     const found=[];
     for(const entry of history) {
       if(!uuid.test(entry.session)) continue;
@@ -297,11 +298,13 @@ function boundReport([file,ns,id,token,exe],kind,body) {
 }
 
 function run(args,config) {
+  if (args.length===1 && args[0]==="--relay-stdin") args=JSON.parse(fs.readFileSync(0,"utf8"));
   const hc=config.call || hcClient(config.hc);
   const [action,...rest]=args;
   if(["--help","-h"].includes(action) || rest.includes("--help") && rest.length===1)
     return {new_or_followup:"ROLE --work-key KEY --task TEXT [--cwd DIR]",existing:"ROLE --continue DELEGATION_ID --task TEXT",
       discover:"list [--cwd DIR]",results:"results --continue ID [--cwd DIR]",report:"report MESSAGE",role:roles};
+  if(process.env.HERDR_AGY_RELAY) return require("./herdr-relay.cjs").request(process.env.HERDR_AGY_RELAY,args);
   const address=process.env.HC_TERMINAL_ID;
   if(!address) throw Error("Herdr 터미널에서 실행하세요.");
   const self=hc(["get",address]);
@@ -442,7 +445,7 @@ function run(args,config) {
         ? "문서는 save_document로 저장하면 이 위임의 메인에 경로가 전달됩니다. 문서 없는 완료·차단은 report_status 도구를 쓰세요. 같은 결과로 셸 report를 추가 실행하지 마세요."
         : "완료·차단·후속 결과는 역할 지침의 report 명령으로 회신하세요. 보고 맨 앞에 [delegation_id: "+id+"]를 넣으세요.";
       const message=["메인에서 위임한 작업입니다.","delegation_id: "+id,"role: "+action,"herdr_work: "+id,
-        "parent_terminal: "+self.address,"",task,"",reporting].join("\n");
+        "parent_terminal: "+self.address,"",task,"",reporting,require("./herdr-policy.cjs").scopeNote].join("\n");
       let child=live[0], conversation=row.conversation;
       let token=liveBinding;
       if(child) {
@@ -457,10 +460,17 @@ function run(args,config) {
         if(mode==="resume") conversation=conversationFor(row,matches);
         token=useTools ? randomUUID() : null;
         const argv=argsFor(row,mode==="resume",conversation,message,token && [dbFile,namespace,id,token,config.hc]);
+        const policy = require("./herdr-policy.cjs");
+        const launch = policy.launchPolicy({role:action, argv, cwd:launchDir, store, id, hasTask:true,
+          codex:config.codex || process.env.HERDR_CODEX_EXECUTABLE});
+        const command = row.provider==="codex" ? delegatedCodex(launch.argv,conversation,cwd) : launch.argv;
+        const envCommand = process.platform==="win32"
+          ? [process.execPath,require.resolve("./herdr-policy.cjs"),"--env",JSON.stringify(launch.env)]
+          : ["/usr/bin/env",...Object.entries(launch.env).map(([k,v])=>k+"="+v)];
         hc(["run","--bg","--parent",self.address,"--outlive-parent","--no-notify","--name",action+"-"+id.slice(0,16),
-          "--cwd",launchDir,"--label","herdr.space="+space,"--label","herdr.role="+action,"--label","herdr.delegation="+id,
+          "--cwd",launch.cwd,"--label","herdr.space="+space,"--label","herdr.role="+action,"--label","herdr.delegation="+id,
           "--label","herdr.work="+id,...(token?["--label","herdr.report-binding="+token]:[]),
-          "--",...(row.provider==="codex" ? delegatedCodex(argv,conversation,cwd) : argv)]);
+          "--",...envCommand,...command]);
         const active=terminals(id).filter(t=>t.state==="live");
         if(active.length!==1) throw Error("Launch requested but child did not stay live. Inspect its Herdr terminal.");
         child=active[0];
@@ -473,7 +483,7 @@ function run(args,config) {
     });
   } finally {db.close();}
 }
-module.exports={run,argsFor,codexHistory,claudeHistory,delegatedCodex,boundReport,agentIdentity};
+module.exports={run,argsFor,codexHistory,claudeHistory,agyHistory,delegatedCodex,boundReport,agentIdentity};
 if(require.main===module) {
   if(process.argv[2]==="--private-codex") {
     const [, , ,dir,exe,...args]=process.argv;

@@ -11,5 +11,6 @@ if sys.argv[1:2] == ['--build-role-spec']:
     build = runpy.run_path(str(directory / 'herdr-role-session'))['build_command']
     print(json.dumps(build(sys.argv[2], 'HERDR_INITIAL_TASK'), ensure_ascii=False))
 else:
-    from herdr_local import HC, NODE
+    from herdr_local import HC, NODE, CODEX
+    os.environ["HERDR_CODEX_EXECUTABLE"] = CODEX
     os.execv(NODE, [NODE, str(directory / 'herdr-work.cjs'), HC, str(directory / 'herdr-delegate'), *sys.argv[1:]])
