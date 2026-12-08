@@ -44,7 +44,7 @@ function agentIdentity(info) {
   const pid=info.foreground?.pid;
   const app=(info.status?.app || "").toLowerCase().replace(/\.exe$/,"").replace(/^claude-code$/,"claude");
   const providers=["claude","codex","agy"];
-  if(providers.includes(name)) return name+":"+(pid || "");
+  if(providers.includes(name)) return pid ? name+":"+pid : null;
   if(!providers.includes(app)) return null;
   if(process.platform==="win32" && ["cmd","pwsh","powershell","node"].includes(name)){
     if(!Number.isSafeInteger(pid) || pid<=0) return null;
@@ -241,7 +241,7 @@ function conversationFor(row, terminals) {
 function deliver(hc,row,text) {
   const target=hc(["get",row.parent]);
   const identity=agentIdentity(target);
-  if(target.state!=="live" || target.created_ms!==row.parent_ms || !identity || (row.parent_agent && row.parent_agent!==identity) ||
+  if(target.state!=="live" || target.created_ms!==row.parent_ms || !identity || row.parent_agent!==identity ||
      target.status?.kind==="permission" || target.status?.state==="blocked")
     throw Error("메인이 종료·교체되었거나 사용자 입력을 기다립니다.");
   return hc(["send",row.parent,text]);

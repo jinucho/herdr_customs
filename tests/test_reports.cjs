@@ -90,6 +90,9 @@ test("delegated reports survive blocked, replaced and resumed parents", async t 
   assert.equal(read().filter(r=>r.body==="first").length,1);
   parent.status={app:"claude-code"};parent.foreground={name:"python",pid:76};writeParent();
   assert.equal(send("report_status",{status:"blocked",message:"unknown process"}).delivery,"pending");
+  delegate();
+  parent.foreground={name:"claude",pid:77};writeParent();
+  assert.equal(send("report_status",{status:"completed",message:"unverified at launch"}).delivery,"pending");
   const codex=work.argsFor({provider:"codex",spec:'["codex","--sandbox","read-only"]'},true,randomUUID(),"task",server.args.slice(1));
   assert.ok(codex.includes("--sandbox") && codex.includes("read-only"));
   assert.ok(codex.some(s=>s.startsWith("mcp_servers.herdr_document.args=")));
