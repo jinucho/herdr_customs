@@ -19,7 +19,7 @@ function fixture() {
   const ui={Button:{new:element},Popover:{new:element},div:element,h_flex:element,v_flex:element,
     svg:()=>element(),theme:()=>({}),settings:()=>({zoom:1}),openOverlay:r=>events.push(r.mod)};
   function load(file,exports) {
-    const code=fs.readFileSync(path.join(__dirname,"../src/mods",file),"utf8")
+    const code=fs.readFileSync(path.join(__dirname,"../src/mods/shared",file),"utf8")
       .replace(/^import .*$/gm,"").replace(/^export /gm,"");
     return vm.runInNewContext(code+"\n({"+exports+"})",ui);
   }

@@ -15,7 +15,7 @@ def resolve(name, *candidates):
     raise ValueError(f"{name} 실행 파일을 찾을 수 없습니다.")
 
 
-def install_windows(source, distro, dry_run, apply_files, manage_layout, add_shared_ui):
+def install_windows(source, distro, dry_run, apply_files, add_desktop_ui):
     local = Path(os.environ["LOCALAPPDATA"])
     roaming = Path(os.environ["APPDATA"])
     app = Path(os.getenv("HERDR_APP_HOME") or Path.home()/".config/herdr-app").absolute()
@@ -49,20 +49,11 @@ def install_windows(source, distro, dry_run, apply_files, manage_layout, add_sha
         text = path.read_text(encoding="utf8")
         text = re.sub(r"@([A-Z_]+)@",lambda m:json.dumps(markers[m[1]],ensure_ascii=False)[1:-1],text)
         files[target] = (text.encode("utf8"),0o644)
-    add_shared_ui(files, source, app)
-    mods = ["role-launcher","role-model-settings","wsl-home-tabs","wsl-home-spaces","wsl-home-menu","tps-report"]
-    for mod in mods:
-        folder = source/("src" if mod=="tps-report" else "windows")/"mods"/mod
-        for name in ("main.js","mod.json"):
-            add(app/"mods"/mod/name,folder/name)
+    mods, first = add_desktop_ui(files, source, app, "windows", markers)
     for name in ("herdr-document.cjs","herdr-context.cjs","herdr-work.cjs","herdr-activity.cjs","herdr-autosave.cjs",
-                 "herdr-policy.cjs","herdr-relay.cjs","herdr-tps.cjs","agy-tps.cjs"):
+                 "herdr-policy.cjs","herdr-relay.cjs","herdr-tps.cjs","agy-tps.cjs","windows-role.cjs"):
         add(app/name,source/"src/bin"/name)
-    add(app/"windows-role.cjs",source/"windows/windows-role.cjs")
     add(app/"herdr-quota.py",source/"src/bin/herdr-quota")
-    layout=app/"layouts/role-workspace.json"
-    first=not layout.exists()
-    manage_layout(files,layout,source/"windows/layouts/role-workspace.json")
     subprocess.run(prefix+["python3",script,"--wsl-backend"]+(["--dry-run"] if dry_run else []),check=True)
     def verify():
         subprocess.run([node,"-e","require(process.argv[1])",str(app/"herdr-autosave.cjs")],check=True,timeout=20)

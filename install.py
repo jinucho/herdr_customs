@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the Mac-native Herdr role workspace for the current user."""
+"""Install Herdr Customs on macOS or on Windows with a WSL backend."""
 import argparse
 import json
 import os
@@ -13,7 +13,10 @@ import re
 from datetime import datetime
 
 ROLES = ("main", "code", "planner", "architect", "reviewer")
-MODS = ("role-launcher", "role-model-settings", "tps-report", "math-view")
+MODS = {
+    "macos": ("role-launcher", "role-model-settings", "tps-report", "math-view"),
+    "windows": ("role-launcher", "role-model-settings", "wsl-home-tabs", "wsl-home-spaces", "wsl-home-menu", "tps-report"),
+}
 SHARED_UI = {"role-launcher": "toolbar.js", "role-model-settings": "takeover.js"}
 
 
@@ -76,22 +79,19 @@ def install(source, dry_run, backend=False):
             compile(content, name, "exec")
         add(bin_dir / name, content, 0o755)
 
-    for name in ("herdr-activity.cjs", "herdr-autosave.cjs", "herdr-policy.cjs"):
+    for name in ("herdr-activity.cjs", "herdr-autosave.cjs", "herdr-policy.cjs",
+                 "herdr-relay.cjs", "herdr-context.cjs", "herdr-work.cjs", "herdr_agy.py", "herdr_effort.py"):
         add(bin_dir / name, (source / "src/bin" / name).read_text(encoding="utf8"))
-    add(bin_dir / "herdr-relay.cjs", (source / "src/bin/herdr-relay.cjs").read_text(encoding="utf8"))
-    add(bin_dir / "herdr-context.cjs", (source / "src/bin/herdr-context.cjs").read_text(encoding="utf8"))
-    add(bin_dir / "herdr-work.cjs", (source / "src/bin/herdr-work.cjs").read_text(encoding="utf8"))
-    add(bin_dir / "herdr_agy.py", (source / "src/bin/herdr_agy.py").read_text(encoding="utf8"))
-    add(bin_dir / "herdr_effort.py", (source / "src/bin/herdr_effort.py").read_text(encoding="utf8"))
     tps = home / ".local/share/herdr/tps/bin"
     add(tps / "herdr-tps.cjs", (source / "src/bin/herdr-tps.cjs").read_text(encoding="utf8"))
     add(tps / "agy-tps.cjs", (source / "src/bin/agy-tps.cjs").read_text(encoding="utf8"))
     add(tps / "collect", "#!/bin/sh\nexec " + shlex.join([tools["node"], str(tps/"herdr-tps.cjs")]) + "\n", 0o755)
-    defaults = json.loads((source / "defaults/roles.json").read_text(encoding="utf8"))
+    roles_dir = source / "src/roles"
+    defaults = json.loads((roles_dir / "defaults.json").read_text(encoding="utf8"))
     for role in ROLES:
         dest = config / "herdr-core/templates" / (role+".md")
         base = home / ".local/state/herdr-customs/prompts" / (role+".md")
-        incoming = (source/"prompts"/(role+".md")).read_text(encoding="utf8").strip()+"\n"
+        incoming = (roles_dir / (role+".md")).read_text(encoding="utf8").strip()+"\n"
         if dest.exists():
             header, body = split_template(dest.read_text(encoding="utf8"))
             if base.exists():
@@ -107,18 +107,10 @@ def install(source, dry_run, backend=False):
         add(dest, header+body, dest.stat().st_mode & 0o777 if dest.exists() else 0o644)
         add(base, incoming, 0o600)
 
+    mods = ()
     if not backend:
-        add_shared_ui(files, source, app)
-    for mod in (() if backend else MODS):
-        for name in ("main.js", "mod.json"):
-            code = (source / "src/mods" / mod / name).read_text(encoding="utf8")
-            for marker, value in (("@APP@", tools["herdr-app"]), ("@HC@", tools["hc"]), ("@BIN@", str(bin_dir)), ("@TPS@", str(tps/"collect"))):
-                code = code.replace(marker, json.dumps(value, ensure_ascii=False)[1:-1])
-            add(app / "mods" / mod / name, code)
-    layout = app / "layouts/role-workspace.json"
-    first_install = not layout.exists()
-    if not backend:
-        manage_layout(files, layout, source / "src/layouts/role-workspace.json")
+        markers = dict(APP=tools["herdr-app"], HC=tools["hc"], BIN=str(bin_dir), TPS=str(tps/"collect"))
+        mods, first_install = add_desktop_ui(files, source, app, "macos", markers)
 
     def verify():
         subprocess.run([tools["node"],"-e","require(process.argv[1])",bin_dir/"herdr-autosave.cjs"],check=True,timeout=20)
@@ -131,7 +123,7 @@ def install(source, dry_run, backend=False):
                             "--from","00000000-0000-4000-8000-000000000000"],check=True,timeout=30)
         for role in ROLES[1:]:
             subprocess.run([bin_dir/"herdr-delegate","--build-role-spec",role],stdout=subprocess.DEVNULL,check=True,timeout=30)
-        for mod in (() if backend else MODS):
+        for mod in mods:
             subprocess.run([tools["herdr-app"], "check", app / "mods" / mod], check=True, timeout=45)
         if not backend:
             subprocess.run([bin_dir/"herdr-math", "--check"], check=True, timeout=30)
@@ -214,9 +206,20 @@ def merge_prompt(local, base, incoming, role):
         return result.stdout.decode("utf8")
 
 
-def add_shared_ui(files, source, app):
+def add_desktop_ui(files, source, app, platform, markers):
+    """Assemble the same installed mod paths from shared and platform-specific files."""
+    root = source / "src/mods"
     for mod, name in SHARED_UI.items():
-        files[app/"mods"/mod/name] = ((source/"src/mods"/mod/name).read_bytes(), 0o644)
+        files[app/"mods"/mod/name] = ((root/"shared"/mod/name).read_bytes(), 0o644)
+    for mod in MODS[platform]:
+        folder = root / ("shared" if mod == "tps-report" else platform) / mod
+        for name in ("main.js", "mod.json"):
+            code = (folder / name).read_text(encoding="utf8")
+            code = re.sub(r"@([A-Z_]+)@", lambda m: json.dumps(markers[m[1]], ensure_ascii=False)[1:-1], code)
+            files[app/"mods"/mod/name] = (code.encode("utf8"), 0o644)
+    layout = app / "layouts/role-workspace.json"
+    manage_layout(files, layout, source / "src/layouts" / (platform+".json"))
+    return MODS[platform], not layout.exists()
 
 
 def manage_layout(files, target, source):
@@ -240,7 +243,7 @@ if __name__ == "__main__":
         source = Path(__file__).resolve().parent
         if os.name == "nt":
             from windows.setup import install_windows
-            install_windows(source, args.wsl_distro, args.dry_run, apply_files, manage_layout, add_shared_ui)
+            install_windows(source, args.wsl_distro, args.dry_run, apply_files, add_desktop_ui)
         elif sys.platform == "darwin" or args.wsl_backend:
             install(source, args.dry_run, args.wsl_backend)
         else:

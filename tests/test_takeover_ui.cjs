@@ -5,7 +5,7 @@ const path=require("node:path");
 const fs=require('node:fs'), vm=require('node:vm'), assert=require("node:assert/strict");
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function run(host,provider){
- const windows=host==="windows",wsl=host==="wsl",src=host==="mac"?"src":"windows";
+ const windows=host==="windows",wsl=host==="wsl",desktop=host==="mac"?"macos":"windows";
  const folder=windows?"C:\\Users\\Tester\\한글 폴더":"/home/test/한글 폴더";
  const ticket=require("node:crypto").randomUUID();
  const space={id:"s2",active:true,machine:wsl?"wsl":null,tabs:[]};
@@ -27,7 +27,7 @@ async function run(host,provider){
  };
  const ctx={notify(){},timer:{every(){}},spawn:f=>f(ctx),focus_handle:()=>({})};
  const load=name=>vm.runInNewContext(
-   fs.readFileSync(path.join(__dirname,"..",src,"mods",name,"main.js"),"utf8")
+   fs.readFileSync(path.join(__dirname,"../src/mods",desktop,name,"main.js"),"utf8")
     .replace(/^import .*$/gm,"").replace("export default class","const Mod=class")+"\nMod",{...api});
  const launcher=new (load("role-launcher"))(); launcher.refreshQuota=()=>{};launcher.init({},ctx);cmd("main-takeover");await tick();
  assert.equal(dialog.folder,folder);assert.equal(dialog.windows,windows);

@@ -1,4 +1,4 @@
-"""Exercise the POSIX installer without modifying the developer's home or calling a model."""
+"""Exercise installation in temporary homes without opening the desktop or calling a model."""
 import contextlib
 import io
 import json
@@ -14,10 +14,40 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import install
+from windows import setup
 
 
 @unittest.skipIf(os.name == "nt", "Run this test in WSL or macOS")
 class InstallTest(unittest.TestCase):
+    def test_windows_desktop_assembly(self):
+        # Render the real desktop files. Simulate Windows executables and the
+        # WSL boundary only. The backend is exercised separately below.
+        with tempfile.TemporaryDirectory(prefix="Herdr Windows ") as tmp:
+            home = Path(tmp)
+            app = home/"한글 폴더"/"herdr-app"
+            (app/"mods/tabs").mkdir(parents=True)
+            (app/"mods/tabs/main.js").touch()
+            env = dict(HOME=tmp, LOCALAPPDATA=str(home/"Local"), APPDATA=str(home/"Roaming"),
+                       HERDR_APP_HOME=str(app))
+            paths = ["/mnt/c/source/install.py", json.dumps(["/home/test","/home/test/.config","/usr/bin/node"])]
+            with (patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()),
+                  patch.object(setup, "resolve", side_effect=lambda exe, *args: str(home/exe)),
+                  patch.object(setup.subprocess, "check_output", side_effect=paths),
+                  patch.object(setup.subprocess, "run") as run):
+                setup.install_windows(ROOT, "Ubuntu", False, install.apply_files, install.add_desktop_ui)
+            run.assert_any_call(["wsl.exe","-d","Ubuntu","--exec","python3",paths[0],"--wsl-backend"],check=True)
+            self.assertEqual((app/"layouts/role-workspace.json").read_bytes(), (ROOT/"src/layouts/windows.json").read_bytes())
+            for mod in ("role-launcher","role-model-settings","wsl-home-tabs","wsl-home-spaces","wsl-home-menu","tps-report"):
+                for name in ("mod.json","main.js"):
+                    self.assertTrue((app/"mods"/mod/name).is_file())
+            self.assertFalse((app/"mods/math-view").exists())
+            for source in (ROOT/"src/mods/shared").glob("*/*"):
+                self.assertEqual((app/"mods"/source.parent.name/source.name).read_bytes(),source.read_bytes())
+            self.assertIn("windows-role.cjs",(app/"mods/role-launcher/main.js").read_text())
+            self.assertIn("wsl.localhost",(app/"windows-role.cjs").read_text())
+            for file in app.rglob("*.*js"):
+                self.assertNotRegex(file.read_text(), r"@[A-Z_]+@")
+
     def test_wsl_backend_takeover(self):
         with tempfile.TemporaryDirectory(prefix="Herdr Ubuntu ") as tmp:
             home = Path(tmp)/"home"
@@ -103,8 +133,7 @@ class InstallTest(unittest.TestCase):
                 path.write_text("#!/bin/sh\necho --no-daemon\n")
                 path.chmod(0o755)
             source = Path(tmp)/"source"
-            for name in ("src","prompts","defaults"):
-                shutil.copytree(ROOT/name, source/name)
+            shutil.copytree(ROOT/"src", source/"src")
             config = home/"config space"
             app = config/"herdr-app"
             (app/"mods/tabs").mkdir(parents=True)
@@ -117,7 +146,7 @@ class InstallTest(unittest.TestCase):
                 self.assertFalse(role.exists())
                 install.install(source,False)
                 for mod, name in install.SHARED_UI.items():
-                    self.assertEqual((app/"mods"/mod/name).read_bytes(),(source/"src/mods"/mod/name).read_bytes())
+                    self.assertEqual((app/"mods"/mod/name).read_bytes(),(source/"src/mods/shared"/mod/name).read_bytes())
                 layout = app/"layouts/role-workspace.json"
                 base = home/".local/state/herdr-customs/layouts/role-workspace.json"
                 previous = layout.read_text().replace('"px": 54','"px": 116')
@@ -126,7 +155,7 @@ class InstallTest(unittest.TestCase):
                 role.write_text(role.read_text().replace("claude-opus-5-5","claude-sonnet-5-5").replace(
                     "--name herdr-main","--effort high --name herdr-main")+"\nlocal notes\n")
                 pre_update=role.read_text()
-                prompt=source/"prompts/main.md"
+                prompt=source/"src/roles/main.md"
                 prompt.write_text(prompt.read_text().replace("목표와 결정의 담당자","목표와 결정"))
                 # A failed validation must also restore the previous merge base.
                 app_check = tools/"herdr-app"

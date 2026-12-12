@@ -212,7 +212,7 @@ test("Windows role adapter passes the resolved command and environment to the na
     fs.copyFileSync(path.join(__dirname,"../src/bin",module),path.join(bin,module));
   const adapter=path.join(bin,"windows-role.cjs"), stub=path.join(bin,"capture.cjs");
   const values={TEMPLATES:bin,CLAUDE:claude,CODEX:codex};
-  const source=fs.readFileSync(path.join(__dirname,"../windows/windows-role.cjs"),"utf8");
+  const source=fs.readFileSync(path.join(__dirname,"../src/bin/windows-role.cjs"),"utf8");
   fs.writeFileSync(adapter,source.replace(/@(TEMPLATES|CLAUDE|CODEX)@/g,(_,key)=>JSON.stringify(values[key]).slice(1,-1)));
   fs.writeFileSync(stub,`
     const cp=require("node:child_process");
