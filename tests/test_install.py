@@ -64,6 +64,15 @@ class InstallTest(unittest.TestCase):
                 install.install(ROOT,False,backend=True)
                 self.assertFalse((home/"app/mods").exists())
                 self.assertTrue((tools/"herdr-context.cjs").is_file())
+                rules = (ROOT/"src/roles/worker-rules.md").read_text().strip()
+                for role in install.ROLES:
+                    template = (home/".config/herdr-core/templates"/(role+".md")).read_text()
+                    expected = (ROOT/"src/roles"/(role+".md")).read_text().strip()
+                    if role != "main":
+                        self.assertNotIn(rules, expected)
+                        expected += "\n\n" + rules
+                    self.assertEqual(install.split_template(template)[1], expected + "\n")
+                    self.assertEqual(template.count(rules), 0 if role == "main" else 1)
                 ticket = "459dbaaf-feb8-4717-b850-9d44f79b9268"
                 for provider in ("claude","codex","agy"):
                     command = [tools/"herdr-role-session","--check","main","--takeover",provider,"--from",ticket]

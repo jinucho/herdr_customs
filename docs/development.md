@@ -9,6 +9,7 @@
 | 바꾸려는 동작 | 소스 |
 | --- | --- |
 | 역할별 지침 | [메인](../src/roles/main.md), [구현](../src/roles/code.md), [플래닝](../src/roles/planner.md), [아키텍처](../src/roles/architect.md), [리뷰](../src/roles/reviewer.md) |
+| 네 서브 역할에 공통으로 붙는 작업·회신 규칙 | [roles/worker-rules.md](../src/roles/worker-rules.md) |
 | 첫 설치용 모델과 실행 명령 | [roles/defaults.json](../src/roles/defaults.json) |
 | 세션 시작과 재개 | [macOS·WSL 실행기](../src/bin/herdr-role-session), [Windows 네이티브 실행기](../src/bin/windows-role.cjs) |
 | 역할별 권한과 CLI 옵션 | [herdr-policy.cjs](../src/bin/herdr-policy.cjs) |
@@ -18,6 +19,8 @@
 | 공통 화면 | [도구 모음](../src/mods/shared/role-launcher/toolbar.js), [인수 창](../src/mods/shared/role-model-settings/takeover.js), [TPS 리포트](../src/mods/shared/tps-report/) |
 | 플랫폼별 화면과 레이아웃 | [macOS 모드](../src/mods/macos/)와 [레이아웃](../src/layouts/macos.json), [Windows 모드](../src/mods/windows/)와 [레이아웃](../src/layouts/windows.json) |
 | 설치·백업·복원 | [설치 진입점](../install.py), [Windows와 WSL 연결](../windows/setup.py) |
+
+설치기는 메인을 제외한 네 역할의 본문 끝에 `worker-rules.md`를 한 번 붙인 뒤 로컬 수정과 병합합니다. 역할별 파일에는 해당 역할에만 필요한 지침을 적으세요.
 
 ### 실행 경로
 

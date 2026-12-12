@@ -88,10 +88,15 @@ def install(source, dry_run, backend=False):
     add(tps / "collect", "#!/bin/sh\nexec " + shlex.join([tools["node"], str(tps/"herdr-tps.cjs")]) + "\n", 0o755)
     roles_dir = source / "src/roles"
     defaults = json.loads((roles_dir / "defaults.json").read_text(encoding="utf8"))
+    worker_rules = (roles_dir / "worker-rules.md").read_text(encoding="utf8").strip()
     for role in ROLES:
         dest = config / "herdr-core/templates" / (role+".md")
         base = home / ".local/state/herdr-customs/prompts" / (role+".md")
-        incoming = (roles_dir / (role+".md")).read_text(encoding="utf8").strip()+"\n"
+        # Merge the complete prompt so local edits keep the same baseline.
+        incoming = (roles_dir / (role+".md")).read_text(encoding="utf8").strip()
+        if role != "main":
+            incoming += "\n\n" + worker_rules
+        incoming += "\n"
         if dest.exists():
             header, body = split_template(dest.read_text(encoding="utf8"))
             if base.exists():
