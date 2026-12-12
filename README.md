@@ -8,6 +8,8 @@ Herdr에서 Claude Code, Codex, agy를 함께 쓰는 작업 환경입니다. 메
 
 macOS는 터미널에서, Windows는 PowerShell에서 설치합니다. Windows 설치 한 번으로 네이티브 환경과 WSL Ubuntu를 함께 구성합니다. 설치가 끝나면 Herdr에서 `role-workspace` 레이아웃을 선택하세요.
 
+v1.9.0부터 **⚙ → 업데이트**에서 [새 버전을 확인하고 적용](docs/install.md#herdr에서-업데이트)할 수 있습니다. 이전 버전을 사용하는 기기에서는 한 번만 아래의 [수동 설치 절차](docs/install.md#버전-선택)를 따르세요.
+
 ## 어떤 작업을 하시나요?
 
 | 목적 | Herdr에서 할 일 |

@@ -113,7 +113,7 @@ function usageMenu(view,rows,t) {
       })).child("TPS 리포트 열기"));
 }
 
-export function renderToolbar(view,roles,target) {
+export function renderToolbar(view,roles,target,update="") {
   const t=theme(), disabled=Boolean(view.pending || target.error);
   const mode=density((view.width ?? 800)/(settings().zoom || 1));
   const rows=["Claude","Codex","agy"].map(name=>view.quotaInfo(name));
@@ -148,6 +148,10 @@ export function renderToolbar(view,roles,target) {
         .child(status || folder || ""))))
     .child(popover(view,"quota-menu",quota,usageMenu(view,rows,t),true))
     .child(div().w(1).h(20).bg(t.border))
-    .child(control("role-model-settings-open",t).w(34).px(0).tooltip("역할별 모델 설정")
-      .accessibility_label("역할별 모델 설정 열기").on_click(()=>view.openModels()).child(icon("settings",17,t.muted)));
+    .child(control("role-model-settings-open",t).w(34).px(0)
+      .tooltip("Herdr Customs 설정 · 역할별 모델 · 업데이트"+(update?" "+update+" 사용 가능":""))
+      .accessibility_label("Herdr Customs 설정 열기"+(update?" · "+update+" 업데이트 가능":""))
+      .on_click(()=>view.openModels()).child(div().relative().size(17).child(icon("settings",17,t.muted))
+        .when(Boolean(update),el=>el.child(div().absolute().right(-4).top(-3).size(8).rounded_full()
+          .border_1().border_color(t.chrome).bg(t.accent)))));
 }

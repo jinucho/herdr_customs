@@ -1,0 +1,128 @@
+import { div } from "gpui-kit";
+import { Button, h_flex, v_flex } from "gpui-base";
+import { closeOverlay, props } from "herdr";
+import { requestUpdate, updateBadge } from "./update-client.js";
+
+export function refreshUpdate(view, cx, action="status", ...args) {
+  if (view.updateBusy) return;
+  view.updateBusy = action;
+  view.updateError = "";
+  view.confirmUpdate = null;
+  cx.notify();
+  cx.spawn(async cx => {
+    try {
+      const state = await requestUpdate(action, ...args);
+      view.updateState = state;
+      if (state.running) cx.timer.after(2000, cx=>refreshUpdate(view,cx,"poll"));
+      else if (action==="poll") cx.timer.after(100, cx=>refreshUpdate(view,cx));
+    } catch (e) {
+      view.updateError = String(e.message || e).slice(0,240);
+    } finally {
+      view.updateBusy = null;
+      cx.notify();
+    }
+  });
+}
+
+export function settingsTabs(view,t) {
+  const tab=(id,title,active)=>Button.new("settings-"+id).h(34).px(13).rounded(5)
+    .text_size(13).text_color(active?t.foreground:t.muted).disabled(view.saving)
+    .when(active,el=>el.bg(t.selected)).hover(el=>el.bg(t.hover))
+    .on_click((_e,cx)=>{
+      if (active) return;
+      view.openRole=null;
+      view.confirmUpdate=null;
+      view.updatesOpen=id==="updates";
+      if (view.updatesOpen) refreshUpdate(view,cx);
+      else if (!view.modelsStarted) view.load(cx);
+      cx.notify();
+    }).child(h_flex().items_center().gap(6).child(title)
+      .when(id==="updates" && Boolean(updateBadge()),el=>el.child(div().size(6).rounded_full().bg(t.accent))));
+  return h_flex().items_center().gap(3)
+    .child(tab("models","역할별 모델",!view.updatesOpen))
+    .child(tab("updates","업데이트",view.updatesOpen));
+}
+
+function stamp(seconds) {
+  if (!seconds) return "아직 확인하지 않음";
+  const d=new Date(seconds*1000);
+  return (d.getMonth()+1)+"/"+d.getDate()+" "+d.getHours()+":"+String(d.getMinutes()).padStart(2,"0")+" 확인";
+}
+
+export function updatesDialog(view,t) {
+  const s=view.updateState, busy=Boolean(view.updateBusy || s?.running);
+  const error=view.updateError || s?.error;
+  const button=(id,label,fn,primary=false,disabled=busy)=>Button.new("update-"+id)
+    .h(32).px(10).rounded(5).text_size(12).disabled(disabled)
+    .bg(primary?t.solid:t.surface).text_color(primary?t.solid_foreground:t.foreground)
+    .hover(el=>el.opacity(0.82)).on_click((_e,cx)=>fn(cx)).child(label);
+  const option=(key,title)=>Button.new("update-"+key).h(29).px(5).rounded(5).disabled(busy)
+    .hover(el=>el.bg(t.hover)).accessibility_label(title+(s[key]?" 켜짐":" 꺼짐"))
+    .on_click((_e,cx)=>refreshUpdate(view,cx,key+(s[key]?"-off":"-on")))
+    .child(h_flex().gap(7).items_center()
+      .child(div().size(14).rounded(4).border_1().border_color(s[key]?t.accent:t.border)
+        .flex().items_center().justify_center()
+        .when(s[key],el=>el.child(div().size(8).rounded(2).bg(t.accent))))
+      .child(title));
+  const confirm=view.confirmUpdate;
+  const prepare=(action,target)=>cx=>{view.confirmUpdate={action,target};cx.notify();};
+  const close=()=>closeOverlay(props().overlay);
+  const next=s?.latest.version;
+  const platform=s?.distro?"Windows  ·  WSL "+s.distro+" "+(s.backend || "확인 필요"):"macOS";
+  const issues=[...(s?.conflicts || []),...(s?.issues || [])];
+  const note=s?.running?"사전 검사 및 설치 중… 창을 닫아도 계속됩니다."
+    :view.updateBusy==="check"?"새 버전을 확인하는 중…"
+    :s?.newer?next+(s.skipped?" 알림을 건너뛰었습니다.":s.later?" 알림을 하루 미뤘습니다.":" 버전을 설치할 수 있습니다.")
+    :s?.result || (!next?"업데이트를 확인해 주세요.":next===s.current.version?"최신 버전을 사용 중입니다.":"정식 배포보다 앞선 버전입니다.");
+  const status=v_flex().id("customs-updates").min_h(0).flex_1().overflow_y_scroll().gap(12);
+  if (error) status.child(div().text_color(t.blocked).child(error));
+  if (!s && !error) status.child("설치 상태 확인 중…");
+  if (s) {
+    status.child(v_flex().flex_none().p(14).rounded(8).gap(8).bg(t.surface)
+      .child(h_flex().items_center().justify_between()
+        .child(div().text_size(16).font_semibold().tooltip(s.current.commit || "로컬 설치")
+          .child("Herdr Customs   "+s.current.version))
+        .child(div().text_color(t.muted).child(platform)))
+      .when(!error || Boolean(s.newer || s.running),el=>el.child(div().text_color(s.newer?t.accent:t.foreground).child(note)))
+      .child(h_flex().justify_between().text_size(11.5).text_color(t.muted)
+        .child("최신  "+(next || "—")+"    ·    "+stamp(s.checked))
+        .child(Object.entries(s.versions).map(([k,v])=>k+" "+v).join("   ·   "))));
+    if (issues.length) status.child(div().text_color(t.blocked).tooltip(issues.join(" · "))
+      .child("확인 필요  ·  "+issues.slice(0,3).join(" · ")+(issues.length>3?" 외 "+(issues.length-3)+"건":"")));
+    if (s.newer) {
+      const reminder=(id,title)=>button(id,title,cx=>refreshUpdate(view,cx,id,next));
+      status.child(h_flex().gap(8).items_center()
+        .when(s.skipped || s.later,el=>el.child(reminder("remind","다시 알리기")))
+        .when(!s.skipped && !s.later,el=>el.child(reminder("later","하루 뒤 알림")).child(reminder("skip","이 버전 건너뛰기"))));
+    }
+    status.child(h_flex().items_center().gap(16)
+      .child(option("auto","6시간마다 자동 확인")).child(option("alerts","새 버전 알림")));
+    status.child(div().h(1).flex_none().bg(t.border));
+    status.child(h_flex().justify_between().items_center()
+      .child(div().font_semibold().child("변경 이력"))
+      .child(button("history",view.fullHistory?"접기":"이전 버전",cx=>{view.fullHistory=!view.fullHistory;cx.notify();})));
+    for (const row of s.history.slice(0,view.fullHistory?12:1)) {
+      status.child(v_flex().flex_none().gap(5).text_color(t.muted)
+        .child(div().font_semibold().child(row.version))
+        .children(row.notes.map(text=>div().child("•  "+text))));
+    }
+    if (s.previous || (s.issues.length && s.current.commit)) {
+      status.child(h_flex().items_center().gap(8)
+        .when(Boolean(s.previous),el=>el.child(button("rollback",s.previous?.version+" 버전으로 복귀",prepare("rollback",s.previous))))
+        .when(Boolean(s.issues.length && s.current.commit),el=>el.child(button("repair","현재 버전 복구",prepare("repair",s.current)))));
+    }
+  }
+  const footer=h_flex().items_center().gap(8).flex_none();
+  if (confirm) {
+    footer.child(div().flex_1().text_size(12).child(confirm.target.version+" 버전을 검사하고 백업 후 적용합니다."))
+      .child(button("cancel","취소",cx=>{view.confirmUpdate=null;cx.notify();}))
+      .child(button("apply","적용",cx=>refreshUpdate(view,cx,confirm.action,confirm.target.version,confirm.target.commit),true));
+  } else {
+    footer.child(button("check",view.updateBusy==="check"?"확인 중…":"지금 확인",cx=>refreshUpdate(view,cx,"check")))
+      .child(div().flex_1())
+      .child(button("close","닫기",close,false,false))
+      .when(Boolean(s?.newer),el=>el.child(button("install","업데이트",prepare("install",s.latest),true,busy || Boolean(s.conflicts.length))));
+  }
+  return v_flex().size_full().p(20).gap(14).text_size(12.5).bg(t.popover).text_color(t.foreground)
+    .child(settingsTabs(view,t)).child(status).child(footer);
+}

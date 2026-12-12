@@ -1,0 +1,105 @@
+const {test}=require("node:test");
+const assert=require("node:assert/strict");
+const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+
+function setup(platform) {
+  const events=[],buttons=new Map(),store=new Map(),notifications=[],timers=[];
+  const state={
+    current:{version:"v1.9.0",commit:"a".repeat(40)},latest:{version:"v1.10.0",commit:"b".repeat(40)},
+    previous:{version:"v1.8.0",commit:"c".repeat(40)},newer:true,badge:true,alerts:true,auto:true,
+    history:[{version:"v1.10.0",notes:["new release"]}],versions:{},issues:[],conflicts:[],
+    distro:platform==="windows"?"Ubuntu-24.04":null, backend:"v1.9.0"
+  };
+  const cx={notify(){},focus_handle:()=>({}),spawn:f=>f(cx),
+    timer:{every:(delay,fn)=>timers.push({delay,fn}),after:(delay,fn)=>timers.push({delay,fn})}};
+  function element(id){
+    const button={};
+    if(id)buttons.set(id,button);
+    const el=new Proxy(button,{get:(_,key)=>(...args)=>{
+      if(key==="when"){if(args[0])args[1](el);}
+      else button[key]=args[0];
+      return el;
+    }});
+    return el;
+  }
+  let overlay,command;
+  const api={View:class{},Button:{new:element},div:element,h_flex:element,v_flex:element,
+    theme:()=>({}),checking:()=>false,shared:key=>store.get(key),setShared:(key,val)=>store.set(key,val),
+    notify:data=>notifications.push(data),openOverlay:o=>{overlay=o;},props:()=>overlay?.props,
+    localStorage:{getItem:()=>null},nextCommand:()=>new Promise(resolve=>{command=resolve;}),
+    exec:async(exe,args,opts)=>{
+      if(args[0]==="list") return {code:1};
+      events.push({exe,args,opts});
+      return {code:0,stdout:JSON.stringify({...state,alert:args[3]==="auto",running:args[3]==="install"})};
+    }};
+  function load(file,exports) {
+    const source=fs.readFileSync(path.join(__dirname,"../src/mods",file),"utf8")
+      .replace(/^import .*$/gm,"").replace("export default class","const Mod=class").replace(/^export /gm,"");
+    return vm.runInNewContext(source+"\n;({"+exports+"})",{...api});
+  }
+  Object.assign(api,load("common/update-client.js","watchUpdates,updateBadge,requestUpdate"));
+  Object.assign(api,load("shared/role-model-settings/updates.js","refreshUpdate,settingsTabs,updatesDialog"));
+  const launcher=new (load(platform+"/role-launcher/main.js","Mod").Mod)();
+  launcher.refreshTps=launcher.refreshQuota=()=>{};
+  const settings=new (load(platform+"/role-model-settings/main.js","Mod").Mod)();
+  const click=id=>{
+    buttons.clear();settings.render();
+    const b=buttons.get(id);
+    assert.ok(b,id);
+    if (!b.disabled) b.on_click({},cx);
+  };
+  return {cx,launcher,settings,events,timers,notifications,buttons,click,send:name=>command(name),state};
+}
+
+for (const platform of ["macos","windows"]) {
+  test(platform+" checks from the desktop and opens settings directly from an alert",async()=>{
+    const {launcher,settings,cx,timers,events,send,notifications,buttons,click}=setup(platform);
+    launcher.init({},cx);
+    await tick();
+    assert.ok(timers.some(timer=>timer.delay===21600000));
+    assert.equal(notifications[0].action.name,"role-launcher.updates");
+    send("updates");
+    await tick();
+    settings.init({},cx);
+    await tick();
+    assert.equal(events.length,2);
+    for(const item of events){
+      assert.equal(item.exe,"@PYTHON@");
+      assert.equal(item.args[2],"@UPDATER@");
+      assert.equal(item.opts.on,undefined);
+    }
+    assert.equal(events[1].args[3],"status");
+    click("update-install");
+    assert.equal(events.length,2);
+    click("update-cancel");
+    click("update-check");
+    await tick();
+    assert.equal(events[2].args[3],"check");
+    click("update-install");
+    click("update-apply");
+    await tick();
+    assert.deepEqual(Array.from(events.at(-1).args.slice(3)),["install","v1.10.0","b".repeat(40)]);
+    assert.equal(timers.at(-1).delay,2000);
+    settings.render();
+    assert.ok(buttons.get("update-install").disabled);
+  });
+
+  test(platform+" retains unsaved models across tabs and sends version-specific reminders",async()=>{
+    const {settings,cx,events,click,state}=setup(platform);
+    Object.assign(settings,{modelsStarted:true,models:{main:"custom"},saving:false,updatesOpen:true,updateState:state});
+    click("update-later");
+    await tick();
+    assert.deepEqual(Array.from(events.at(-1).args.slice(3)),["later","v1.10.0"]);
+    click("update-skip");
+    await tick();
+    assert.deepEqual(Array.from(events.at(-1).args.slice(3)),["skip","v1.10.0"]);
+    click("update-rollback");
+    click("update-apply");
+    await tick();
+    assert.deepEqual(Array.from(events.at(-1).args.slice(3)),["rollback","v1.8.0","c".repeat(40)]);
+    click("settings-models");
+    assert.equal(settings.updatesOpen,false);
+    assert.equal(settings.models.main,"custom");
+  });
+}

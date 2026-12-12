@@ -1,4 +1,5 @@
 import { View, div } from "gpui-kit";
+import { settingsTabs, refreshUpdate, updatesDialog } from "./updates.js";
 import { takeoverDialog } from "./takeover.js";
 import { Button, Select, Popup, h_flex, v_flex } from "gpui-base";
 import { exec, theme, props, closeOverlay, setShared, notify, nextCommand, window } from "herdr";
@@ -66,10 +67,16 @@ export default class ModelSettings extends View {
     this.mode=this.dialog.mode;
     if(this.mode==="takeover") this.loadContexts(cx);
     else if(this.mode==="agy-history") this.loadHistory(cx);
+    else if(this.dialog.updates && !this.mode) { this.updatesOpen=true; refreshUpdate(this,cx); }
     else this.load(cx);
     cx.spawn(async cx => {
       for (;;) {
         const command = await nextCommand();
+        if (!this.mode && command==="updates") { this.updatesOpen=true; refreshUpdate(this,cx); continue; }
+        if (this.updatesOpen) {
+          if (command==="refresh" && !this.updateState?.running) refreshUpdate(this,cx,"check");
+          continue;
+        }
         if (command === "save") this.save(cx);
         if (command === "refresh" && !["agy-history","takeover"].includes(this.mode)) this.refresh(cx);
         if (this.triggers[command]) this.setOpen(command, true, cx);
@@ -129,6 +136,7 @@ export default class ModelSettings extends View {
   }
 
   load(cx) {
+    this.modelsStarted=true;
     this.loading = true; this.error = ""; cx.notify();
     cx.spawn(async cx => {
       try {
@@ -366,12 +374,13 @@ export default class ModelSettings extends View {
               .child(div().min_w(0).flex_1().truncate().text_size(12).child(row.title))
               .child(div().text_size(11).text_color(t.muted).child(row.date))))));
     }
+    if (this.updatesOpen) return updatesDialog(this,t);
     const once=this.mode==="once";
     return v_flex().id("role-model-settings").track_focus(this.handle).w_full().min_h(0).p(20).gap(14)
       .bg(t.popover).text_color(t.foreground)
       .on_key_down((e,cx)=>{if(e.key==="escape"&&!this.saving){if(this.openRole)this.setOpen(this.openRole,false,cx);else closeOverlay(props().overlay);cx.stop_propagation();}})
       .child(h_flex().items_center().justify_between()
-        .child(div().text_size(17).font_semibold().child(once?"이번 메인 세션":"역할별 모델 설정"))
+        .child(once?div().text_size(17).font_semibold().child("이번 메인 세션"):settingsTabs(this,t))
         .child(button("model-refresh",this.refreshing?"조회 중…":"최신 모델 조회",(_e,cx)=>this.refresh(cx))))
       .child(h_flex().gap(12).items_center().text_size(11).text_color(t.muted)
         .child(div().w(82).child("역할")).child(div().flex_1().child("모델")).child(div().w(142).child("추론 레벨")))

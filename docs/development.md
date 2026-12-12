@@ -19,6 +19,7 @@
 | 공통 화면 | [도구 모음](../src/mods/shared/role-launcher/toolbar.js), [이어가기 창](../src/mods/shared/role-model-settings/takeover.js), [TPS 리포트](../src/mods/shared/tps-report/) |
 | 플랫폼별 화면과 레이아웃 | [macOS 모드](../src/mods/macos/)와 [레이아웃](../src/layouts/macos.json), [Windows 모드](../src/mods/windows/)와 [레이아웃](../src/layouts/windows.json) |
 | 설치·백업·복원 | [설치 진입점](../install.py), [Windows와 WSL 연결](../windows/setup.py) |
+| 커스텀 업데이트 | [배포 버전과 이력](../src/release.json), [조회와 설치](../src/bin/customs_update.py), [알림](../src/mods/common/update-client.js), [설정 탭](../src/mods/shared/role-model-settings/updates.js) |
 
 설치기는 메인을 제외한 네 역할의 본문 끝에 `worker-rules.md`를 한 번 붙인 뒤 로컬 수정과 병합합니다. 역할별 파일에는 해당 역할에만 필요한 지침을 적으세요.
 
@@ -48,6 +49,7 @@
 | 데스크톱 화면 | 앱 설정 폴더 아래 `mods/`와 `layouts/role-workspace.json` |
 | Windows 실행기 | 앱 설정 폴더의 `windows-role.cjs`와 공용 실행 모듈 |
 | 프롬프트·레이아웃 병합 기준 | 각 환경의 `~/.local/state/herdr-customs/` |
+| 설치 버전 및 자동 확인 | 같은 폴더의 `installed.json`에 설치 버전과 파일 목록을 기록합니다. 데스크톱에서만 `customs_update.py`와 `updates.json`으로 알림과 설치 상태를 관리합니다. |
 | 백업과 작업 기록 | [설치 백업](install.md#업데이트가-보존하는-내용), [위임과 체크포인트 DB](handoff.md#저장-위치와-개인정보) |
 
 앱 설정 폴더의 기본값은 `~/.config/herdr-app`이며 `HERDR_APP_HOME`이 우선합니다. macOS와 WSL의 기본 설정 루트는 `XDG_CONFIG_HOME`으로 바꿀 수 있습니다. 설치기가 실행 파일과 사용자 경로를 치환하므로 설치된 사본을 저장소에 복사하지 마세요.
@@ -58,6 +60,7 @@
 
 ```sh
 python3 -B tests/test_install.py
+python3 -B tests/test_update.py
 node --test tests/*.cjs
 ```
 
@@ -66,6 +69,7 @@ node --test tests/*.cjs
 | 변경 영역 | 우선 확인할 테스트 |
 | --- | --- |
 | 설치 경로·병합·검증 실패 시 복원 | [test_install.py](../tests/test_install.py) |
+| 태그 확인·알림·업데이트·복귀 | [test_update.py](../tests/test_update.py), [test_update_ui.cjs](../tests/test_update_ui.cjs) |
 | 권한·실행기·중계 | [test_policy.cjs](../tests/test_policy.cjs) |
 | 회신·인수·자동 기록 | [test_lifecycle.cjs](../tests/test_lifecycle.cjs), [test_history.cjs](../tests/test_history.cjs), [test_reports.cjs](../tests/test_reports.cjs), [test_autosave.cjs](../tests/test_autosave.cjs) |
 | 모델별 TPS 집계와 필터 | [test_tps.cjs](../tests/test_tps.cjs) |

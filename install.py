@@ -11,13 +11,14 @@ import sys
 import tempfile
 import re
 from datetime import datetime
+from src.bin import customs_update as updater
 
 ROLES = ("main", "code", "planner", "architect", "reviewer")
 MODS = {
     "macos": ("role-launcher", "role-model-settings", "tps-report", "math-view"),
     "windows": ("role-launcher", "role-model-settings", "wsl-home-tabs", "wsl-home-spaces", "wsl-home-menu", "tps-report"),
 }
-SHARED_UI = {"role-launcher": "toolbar.js", "role-model-settings": "takeover.js"}
+SHARED_UI = {"role-launcher": ("toolbar.js",), "role-model-settings": ("takeover.js", "updates.js")}
 
 
 def executable(name):
@@ -43,7 +44,7 @@ def atomic(dest, data, mode):
         temp.unlink(missing_ok=True)
 
 
-def install(source, dry_run, backend=False):
+def install(source, dry_run, backend=False, transaction=None, commit=None):
     if sys.version_info < (3, 11):
         raise ValueError("Python 3.11 이상이 필요합니다.")
     home = Path.home()
@@ -117,6 +118,8 @@ def install(source, dry_run, backend=False):
         markers = dict(APP=tools["herdr-app"], HC=tools["hc"], BIN=str(bin_dir), TPS=str(tps/"collect"))
         mods, first_install = add_desktop_ui(files, source, app, "macos", markers)
 
+    updater.add_release(files, source, "wsl" if backend else "macos", tools, app, commit=commit)
+
     def verify():
         subprocess.run([tools["node"],"-e","require(process.argv[1])",bin_dir/"herdr-autosave.cjs"],check=True,timeout=20)
         subprocess.run([bin_dir/"herdr-delegate","--help"],stdout=subprocess.DEVNULL,check=True,timeout=20)
@@ -133,7 +136,7 @@ def install(source, dry_run, backend=False):
         if not backend:
             subprocess.run([bin_dir/"herdr-math", "--check"], check=True, timeout=30)
 
-    apply_files(files, dry_run, verify)
+    apply_files(files, dry_run, verify, transaction)
     if not dry_run and not backend:
         print("Herdr 통합 설치 완료.")
         switch = [tools["herdr-app"], "do", "layout.switch", '{"name":"role-workspace"}']
@@ -147,7 +150,40 @@ def install(source, dry_run, backend=False):
         print(shlex.join(switch))
 
 
-def apply_files(files, dry_run, verify):
+def transaction_dir(token):
+    if not re.fullmatch("[0-9a-f]{32}", token):
+        raise ValueError("잘못된 설치 식별자입니다.")
+    return Path.home() / ".local/state/herdr-role-backups" / ("wsl-" + token)
+
+
+def restore_backend(token):
+    """Undo only the files written by this Windows install, never a later user edit."""
+    backup = transaction_dir(token)
+    if not backup.exists():
+        return  # The backend already matched.
+    originals = updater.read(backup / "manifest.json")
+    expected = updater.read(backup / "after.json")
+    if not originals or not expected or originals.keys() != expected.keys():
+        raise ValueError("WSL 백업 목록을 확인하세요.")
+    for path, old in originals.items():
+        dest = Path(path)
+        if (dest.is_symlink() or updater.digest(dest.read_bytes()) != expected[path] or
+                (old and (Path(old).parent != backup or not Path(old).is_file()))):
+            raise ValueError("WSL 설치 이후 변경이 감지되어 복구를 중단했습니다.")
+    restore_files(list(originals), originals)
+
+
+def restore_files(completed, originals):
+    for dest in reversed(completed):
+        original = originals[dest]
+        if original:
+            source = Path(original)
+            atomic(Path(dest), source.read_bytes(), source.stat().st_mode & 0o777)
+        else:
+            Path(dest).unlink(missing_ok=True)
+
+
+def apply_files(files, dry_run, verify, transaction=None):
     updates = {}
     for dest, (data, mode) in files.items():
         if dest.is_symlink() or (dest.exists() and not dest.is_file()):
@@ -160,7 +196,8 @@ def apply_files(files, dry_run, verify):
         print(f"미리보기 완료 · 변경 예정 {len(updates)}개")
         return
 
-    backup = Path.home() / ".local/state/herdr-role-backups" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    backup = (transaction_dir(transaction) if transaction else
+              Path.home() / ".local/state/herdr-role-backups" / datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
     originals = {}
     completed = []
     if updates:
@@ -172,7 +209,10 @@ def apply_files(files, dry_run, verify):
                 shutil.copy2(dest, original)
             originals[dest] = original
         manifest = {str(p): str(v) if v else None for p, v in originals.items()}
-        (backup / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
+        (backup / "manifest.json").write_bytes(updater.encode(manifest))
+        if transaction:
+            after = {str(p): updater.digest(data) for p, (data, _) in updates.items()}
+            (backup / "after.json").write_bytes(updater.encode(after))
         print("백업:", backup)
     try:
         for dest, (data, mode) in updates.items():
@@ -180,12 +220,7 @@ def apply_files(files, dry_run, verify):
             completed.append(dest)
         verify()
     except (Exception, KeyboardInterrupt):
-        for dest in reversed(completed):
-            original = originals[dest]
-            if original:
-                atomic(dest, original.read_bytes(), original.stat().st_mode & 0o777)
-            else:
-                dest.unlink(missing_ok=True)
+        restore_files(completed, originals)
         raise
 
 
@@ -214,13 +249,20 @@ def merge_prompt(local, base, incoming, role):
 def add_desktop_ui(files, source, app, platform, markers):
     """Assemble the same installed mod paths from shared and platform-specific files."""
     root = source / "src/mods"
-    for mod, name in SHARED_UI.items():
-        files[app/"mods"/mod/name] = ((root/"shared"/mod/name).read_bytes(), 0o644)
+    markers = dict(markers, PYTHON=sys.executable, UPDATER=str(updater.state_dir()/"customs_update.py"))
+    def render(path):
+        code = path.read_text(encoding="utf8")
+        return re.sub(r"@([A-Z_]+)@", lambda m: json.dumps(markers[m[1]], ensure_ascii=False)[1:-1], code)
+
+    client = render(root / "common/update-client.js")
+    for mod, names in SHARED_UI.items():
+        files[app/"mods"/mod/"update-client.js"] = (client.encode("utf8"), 0o644)
+        for name in names:
+            files[app/"mods"/mod/name] = ((root/"shared"/mod/name).read_bytes(), 0o644)
     for mod in MODS[platform]:
         folder = root / ("shared" if mod == "tps-report" else platform) / mod
         for name in ("main.js", "mod.json"):
-            code = (folder / name).read_text(encoding="utf8")
-            code = re.sub(r"@([A-Z_]+)@", lambda m: json.dumps(markers[m[1]], ensure_ascii=False)[1:-1], code)
+            code = render(folder / name)
             files[app/"mods"/mod/name] = (code.encode("utf8"), 0o644)
     layout = app / "layouts/role-workspace.json"
     manage_layout(files, layout, source / "src/layouts" / (platform+".json"))
@@ -243,14 +285,19 @@ if __name__ == "__main__":
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--wsl-distro", default="Ubuntu")
     parser.add_argument("--wsl-backend", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--transaction", help=argparse.SUPPRESS)
+    parser.add_argument("--source-commit", help=argparse.SUPPRESS)
+    parser.add_argument("--restore-wsl", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
         source = Path(__file__).resolve().parent
         if os.name == "nt":
             from windows.setup import install_windows
             install_windows(source, args.wsl_distro, args.dry_run, apply_files, add_desktop_ui)
+        elif args.restore_wsl and args.wsl_backend and not args.dry_run:
+            restore_backend(args.restore_wsl)
         elif sys.platform == "darwin" or args.wsl_backend:
-            install(source, args.dry_run, args.wsl_backend)
+            install(source, args.dry_run, args.wsl_backend, args.transaction, args.source_commit)
         else:
             raise ValueError("Windows + WSL에서는 Windows에서 install.py를 실행하세요.")
     except (ValueError, OSError, subprocess.SubprocessError) as error:

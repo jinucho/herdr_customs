@@ -1,3 +1,4 @@
+import { watchUpdates, updateBadge } from "./update-client.js";
 import { View } from "gpui-kit";
 import { quotaInfo, renderToolbar } from "./toolbar.js";
 import { spaces, focused, terminals, exec, nextCommand, notify, openOverlay, shared, setShared } from "herdr";
@@ -35,6 +36,7 @@ export default class RoleLauncher extends View {
     this.lastLaunch = 0;
     this.quota = null;
     if (!checking()) {
+      watchUpdates(cx);
       this.refreshTps(cx);
       cx.timer.every(60000,cx=>this.refreshTps(cx));
       this.refreshQuota(cx);
@@ -56,6 +58,7 @@ export default class RoleLauncher extends View {
           cx.notify();
           continue;
         }
+        if (name === "updates") { this.openModels(true); continue; }
         if (name === "models") { this.openModels(); continue; }
         if (name === "main-once") { this.openPicker("once"); continue; }
         if (name === "main-takeover") { this.openPicker("takeover"); continue; }
@@ -80,8 +83,8 @@ export default class RoleLauncher extends View {
     });
   }
 
-  openModels() {
-    openOverlay({mod:"role-model-settings",kind:"dialog",width:620,height:510});
+  openModels(updates=false) {
+    openOverlay({mod:"role-model-settings",kind:"dialog",width:620,height:510,props:{updates}});
   }
 
 
@@ -189,6 +192,6 @@ export default class RoleLauncher extends View {
   }
 
   render() {
-    return renderToolbar(this,ROLES,currentTarget());
+    return renderToolbar(this,ROLES,currentTarget(),updateBadge());
   }
 }

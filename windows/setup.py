@@ -6,6 +6,8 @@ import re
 import shutil
 import subprocess
 import sys
+import uuid
+from src.bin import customs_update as updater
 
 
 def resolve(name, *candidates):
@@ -54,7 +56,10 @@ def install_windows(source, distro, dry_run, apply_files, add_desktop_ui):
                  "herdr-history.cjs", "herdr-lifecycle.cjs","herdr-policy.cjs","herdr-relay.cjs","herdr-tps.cjs","agy-tps.cjs","windows-role.cjs"):
         add(app/name,source/"src/bin"/name)
     add(app/"herdr-quota.py",source/"src/bin/herdr-quota")
-    subprocess.run(prefix+["python3",script,"--wsl-backend"]+(["--dry-run"] if dry_run else []),check=True)
+    commit = updater.add_release(files, source, "windows",
+                                 dict(hc=hc, desktop=desktop, node=node, codex=codex, claude=claude),
+                                 app, distro)
+    backend = prefix + ["python3", "-B", script, "--wsl-backend", "--source-commit", commit]
     def verify():
         subprocess.run([node,"-e","require(process.argv[1])",str(app/"herdr-autosave.cjs")],check=True,timeout=20)
         adapter=str(app/"windows-role.cjs")
@@ -66,6 +71,20 @@ def install_windows(source, distro, dry_run, apply_files, add_desktop_ui):
             subprocess.run([desktop,"check",str(app/"mods"/mod)],timeout=45,check=True)
         for role in ("main","code","planner","architect","reviewer"):
             subprocess.run([node,adapter,"check",role],timeout=30,check=True)
-    apply_files(files,dry_run,verify)
+    # Check both destinations before committing either half of a desktop update.
+    apply_files(files, True, verify)
+    subprocess.run(backend + ["--dry-run"], check=True)
+    if dry_run:
+        return
+    token = uuid.uuid4().hex
+    subprocess.run(backend + ["--transaction", token], check=True)
+    try:
+        apply_files(files, False, verify)
+    except (Exception, KeyboardInterrupt):
+        try:
+            subprocess.run(backend + ["--restore-wsl", token], check=True)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError("Windows 설치 및 WSL 복구 실패 · 두 환경의 설치 상태를 확인하세요.") from error
+        raise
     if first and not dry_run:
         print('Herdr에서 role-workspace 레이아웃을 선택하세요.')

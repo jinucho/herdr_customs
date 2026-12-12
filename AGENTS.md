@@ -11,7 +11,8 @@
 
 - [소스 위치](docs/development.md#수정할-파일-찾기)를 확인한다. 공통 변경은 macOS, Windows 네이티브, WSL Ubuntu 경로를 함께 점검한다.
 - 동작이 바뀌면 [사용법](docs/usage.md)이나 [작업 인수](docs/handoff.md)를 갱신한다. 설치 명령과 버전 예시는 [설치 안내](docs/install.md)에서 관리한다.
-- [변경 영역별 테스트](docs/development.md#테스트)를 실행한다. 설치기 회귀 테스트는 macOS 또는 WSL에서 `python3 -B tests/test_install.py`로 실행한다.
+- 배포 전에 [src/release.json](src/release.json)의 `version`과 `history` 첫 항목을 새 태그와 일치시키고 변경 사항을 요약한다. 필요한 경우에만 `minimum`에 `Herdr` 및 `hc`의 최소 버전을 숫자 세 자리 형식으로 지정한다.
+- [변경 영역별 테스트](docs/development.md#테스트)를 실행한다. 설치기와 업데이트 회귀 테스트는 macOS 또는 WSL에서 `python3 -B tests/test_install.py`와 `python3 -B tests/test_update.py`로 실행한다.
 - 공개할 파일을 검토하고 배포할 변경을 커밋한다. 인증 정보, 대화 기록, 사용량 데이터, 기기별 설정과 백업은 제외한다.
 
 ## 배포

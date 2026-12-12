@@ -29,13 +29,16 @@ class InstallTest(unittest.TestCase):
             (app/"mods/tabs/main.js").touch()
             env = dict(HOME=tmp, LOCALAPPDATA=str(home/"Local"), APPDATA=str(home/"Roaming"),
                        HERDR_APP_HOME=str(app))
-            paths = ["/mnt/c/source/install.py", json.dumps(["/home/test","/home/test/.config","/usr/bin/node"])]
+            paths = ["/mnt/c/source/install.py", json.dumps(["/home/test","/home/test/.config","/usr/bin/node"]), "a"*40]
             with (patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()),
                   patch.object(setup, "resolve", side_effect=lambda exe, *args: str(home/exe)),
                   patch.object(setup.subprocess, "check_output", side_effect=paths),
                   patch.object(setup.subprocess, "run") as run):
                 setup.install_windows(ROOT, "Ubuntu", False, install.apply_files, install.add_desktop_ui)
-            run.assert_any_call(["wsl.exe","-d","Ubuntu","--exec","python3",paths[0],"--wsl-backend"],check=True)
+            command = ["wsl.exe","-d","Ubuntu","--exec","python3","-B",paths[0],"--wsl-backend","--source-commit",paths[2]]
+            run.assert_any_call(command+["--dry-run"],check=True)
+            self.assertTrue(any(c.args[0][:-1] == command+["--transaction"] for c in run.call_args_list))
+            self.assertEqual(install.updater.read(home/".local/state/herdr-customs/installed.json")["distro"],"Ubuntu")
             self.assertEqual((app/"layouts/role-workspace.json").read_bytes(), (ROOT/"src/layouts/windows.json").read_bytes())
             for mod in ("role-launcher","role-model-settings","wsl-home-tabs","wsl-home-spaces","wsl-home-menu","tps-report"):
                 for name in ("mod.json","main.js"):
@@ -165,8 +168,10 @@ class InstallTest(unittest.TestCase):
                 role = config/"herdr-core/templates/main.md"
                 self.assertFalse(role.exists())
                 install.install(source,False)
-                for mod, name in install.SHARED_UI.items():
-                    self.assertEqual((app/"mods"/mod/name).read_bytes(),(source/"src/mods/shared"/mod/name).read_bytes())
+                for mod, names in install.SHARED_UI.items():
+                    for name in names:
+                        self.assertEqual((app/"mods"/mod/name).read_bytes(),(source/"src/mods/shared"/mod/name).read_bytes())
+                    self.assertNotIn("@UPDATER@", (app/"mods"/mod/"update-client.js").read_text())
                 layout = app/"layouts/role-workspace.json"
                 base = home/".local/state/herdr-customs/layouts/role-workspace.json"
                 previous = layout.read_text().replace('"px": 54','"px": 116')
