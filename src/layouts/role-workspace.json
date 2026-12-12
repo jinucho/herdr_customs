@@ -90,7 +90,7 @@
           "id": "role-launcher",
           "type": "block",
           "size": {
-            "px": 116
+            "px": 54
           },
           "content": {
             "mod": "role-launcher"

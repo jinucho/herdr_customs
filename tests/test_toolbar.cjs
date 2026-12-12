@@ -1,0 +1,75 @@
+// Drive the shared UI without opening user tabs. Record native button callbacks
+// and evaluate conditional branches at representative panel widths.
+const {test}=require("node:test");
+const assert=require("node:assert/strict");
+const fs=require("node:fs"), path=require("node:path"), vm=require("node:vm");
+
+function fixture() {
+  const buttons=new Map(), events=[];
+  function element(id) {
+    const state={};
+    const el=new Proxy(state,{get:(obj,key)=>(...args)=>{
+      if(key==="when") { if(args[0]) args[1](el); }
+      else obj[key]=args[0];
+      return el;
+    }});
+    if(id) buttons.set(id,state);
+    return el;
+  }
+  const ui={Button:{new:element},Popover:{new:element},div:element,h_flex:element,v_flex:element,
+    svg:()=>element(),theme:()=>({}),settings:()=>({zoom:1}),openOverlay:r=>events.push(r.mod)};
+  function load(file,exports) {
+    const code=fs.readFileSync(path.join(__dirname,"../src/mods",file),"utf8")
+      .replace(/^import .*$/gm,"").replace(/^export /gm,"");
+    return vm.runInNewContext(code+"\n({"+exports+"})",ui);
+  }
+  const toolbar=load("role-launcher/toolbar.js","renderToolbar,density,quotaInfo");
+  const {takeoverDialog}=load("role-model-settings/takeover.js","takeoverDialog");
+  const view={modelInfo:()=>({model:"test",display:"Test"}),quotaInfo:n=>toolbar.quotaInfo(n,"WSL",{},10),
+    launch:(role,cx,resume)=>events.push(resume || role.id),openPicker:id=>events.push(id),
+    refreshTps:()=>{},refreshQuota:()=>events.push("refresh"),openModels:()=>events.push("models")};
+  const roles=["main","code","planner","architect","reviewer"].map(id=>({id,label:id}));
+  const click=id=>buttons.get(id).on_click({},{notify(){}});
+  return {toolbar,view,buttons,click,events,takeoverDialog,roles};
+}
+
+test("width changes retain the five roles, resume, takeover and utilities",()=>{
+  const {toolbar,view,buttons,click,events,roles}=fixture();
+  for(const width of [1500,970,610,355,250]) {
+    buttons.clear();events.length=0;
+    view.width=width;
+    toolbar.renderToolbar(view,roles,{folder:"/test"});
+    for(const {id} of roles) click((width<310 && id!=="main"?"alt-":"role-")+id);
+    for(const id of ["main-resume-claude","main-resume-codex","main-resume-agy","main-model-once",
+      "main-takeover","turn-tps-open","quota-refresh","role-model-settings-open"]) click(id);
+    assert.deepEqual(events,["main","code","planner","architect","reviewer","claude","codex",
+      "agy-history","once","takeover","tps-report","refresh","models"]);
+    assert.equal(buttons.get("session-menu").anchor,"top_left");
+    assert.equal(buttons.get("quota-menu").anchor,"top_right");
+  }
+  toolbar.renderToolbar(view,roles,{error:"no terminal"});
+  assert.ok(buttons.get("role-main").disabled && buttons.get("main-resume-trigger").disabled);
+});
+
+test("expired quotas are hidden and old observations marked",()=>{
+  const {toolbar:{quotaInfo}}=fixture();
+  const data={Claude:{at:10,windows:[{label:"5시간",left:0,reset:720},{label:"주간",left:82,reset:950}]}};
+  assert.equal(quotaInfo("Claude","Mac",data,20).summary,"5h 0%  ·  주간 82%");
+  assert.equal(quotaInfo("Claude","Mac",data,730).summary,"주간 82% *");
+  assert.equal(quotaInfo("Claude","Mac",data,999).summary,"조회 불가");
+});
+
+test("takeover choices appear once and require the selected ticket",()=>{
+  const {view,buttons,click,takeoverDialog,events}=fixture();
+  Object.assign(view,{contexts:["a","b"].map(ticket=>({ticket,updated:100,preview:ticket,unconfirmed:1})),
+    dialog:{folder:"/test"},loading:false,saving:false,submitPick:(ticket,id)=>events.push([ticket,id])});
+  takeoverDialog(view,{});
+  assert.equal([...buttons.keys()].filter(k=>k.startsWith("claim-")).length,3);
+  assert.ok(buttons.get("claim-codex").disabled);
+  click("claim-codex");
+  assert.equal(events.length,0);
+  click("task-b");
+  takeoverDialog(view,{});
+  click("claim-codex");
+  assert.deepEqual(events,[["b","codex"]]);
+});

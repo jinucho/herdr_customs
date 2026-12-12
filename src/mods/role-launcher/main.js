@@ -1,6 +1,6 @@
-import { View, div } from "gpui-kit";
-import { Button, Popover, h_flex, v_flex } from "gpui-base";
-import { spaces, focused, terminals, theme, exec, nextCommand, notify, openOverlay, shared, setShared } from "herdr";
+import { View } from "gpui-kit";
+import { quotaInfo, renderToolbar } from "./toolbar.js";
+import { spaces, focused, terminals, exec, nextCommand, notify, openOverlay, shared, setShared } from "herdr";
 
 import { checking } from "herdr";
 const TPS_RUNNER = "@TPS@";
@@ -9,11 +9,11 @@ const LAUNCHER = "@BIN@/herdr-role-session";
 const MODEL_TOOL = "@BIN@/herdr-role-models";
 const HC = "@HC@";
 const ROLES = [
-  { id: "main", label: "메인", model: "Opus 5.5", detail: "요구 정리 · 작업 배분 · 결과 통합" },
-  { id: "code", label: "구현", model: "Opus 5.5", detail: "코드 구현 · 테스트 · 수정" },
-  { id: "planner", label: "플래닝", model: "Fable 5.2", detail: "계획 모드 · 단계와 검증 기준" },
-  { id: "architect", label: "아키텍처", model: "GPT-6.2 Astra", detail: "읽기 전용 · 독립 설계 세션" },
-  { id: "reviewer", label: "리뷰", model: "GPT-6.2 Astra", detail: "읽기 전용 · 새 독립 리뷰 세션" },
+  { id: "main", label: "메인", detail: "요구 정리 · 작업 배분 · 결과 통합" },
+  { id: "code", label: "구현", detail: "코드 구현 · 테스트 · 수정" },
+  { id: "planner", label: "플래닝", detail: "계획 모드 · 단계와 검증 기준" },
+  { id: "architect", label: "아키텍처", detail: "읽기 전용 · 독립 설계 세션" },
+  { id: "reviewer", label: "리뷰", detail: "읽기 전용 · 새 독립 리뷰 세션" },
 ];
 
 function currentTarget() {
@@ -30,16 +30,16 @@ function currentTarget() {
 export default class RoleLauncher extends View {
   init(_props, cx) {
     this.pending = null;
-    this.message = "선택한 터미널의 현재 경로에서 새 역할 세션을 엽니다.";
+    this.message = "";
     this.error = false;
     this.lastLaunch = 0;
     this.quota = null;
     if (!checking()) {
       this.refreshTps(cx);
       cx.timer.every(60000,cx=>this.refreshTps(cx));
+      this.refreshQuota(cx);
+      cx.timer.every(120000, cx => this.refreshQuota(cx));
     }
-    this.refreshQuota(cx);
-    cx.timer.every(120000, cx => this.refreshQuota(cx));
     cx.spawn(async cx => {
       try {
         const r = await exec(MODEL_TOOL, ["list"], {timeout:10000});
@@ -51,6 +51,11 @@ export default class RoleLauncher extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const name = await nextCommand();
+        if (name==="session-menu" || name==="quota-menu") {
+          this.menu=this.menu===name ? null : name;
+          cx.notify();
+          continue;
+        }
         if (name === "models") { this.openModels(); continue; }
         if (name === "main-once") { this.openPicker("once"); continue; }
         if (name === "main-takeover") { this.openPicker("takeover"); continue; }
@@ -117,22 +122,8 @@ export default class RoleLauncher extends View {
     });
   }
 
-  quotaLabel(name, t) {
-    const record = this.quota?.[name];
-    const now = Date.now()/1000;
-    const windows = (record?.windows || []).filter(w => w && (w.reset > now || (name === "agy" && !w.reset && now-record.at < 600)));
-    const stale = record?.at && now - record.at > 600;
-    const stamp = seconds => {
-      const d = new Date(seconds*1000);
-      return `${d.getMonth()+1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2,"0")}`;
-    };
-    const values = windows.map(w => `${w.label} ${w.left}%`).join(" · ");
-    const value = values ? values + (stale ? " (이전 기록)" : "") : this.quota ? "조회 불가" : "조회 중";
-    const detail = ["이 Mac 계정 잔여 한도", record?.at ? `확인 ${stamp(record.at)}` : "제공된 한도 정보가 없습니다.",
-      ...windows.filter(w=>w.reset).map(w => `${w.label} 갱신 예정 ${stamp(w.reset)}`), "클릭하여 다시 확인"].join("\n");
-    return Button.new(`quota-${name}`).h(26).px(6).text_size(11.5).text_color(t.foreground)
-      .tooltip(detail).hover(s=>s.bg(t.hover)).on_click((_e,cx)=>this.refreshQuota(cx))
-      .child(`${name} 잔여 · ${value}`);
+  quotaInfo(name) {
+    return quotaInfo(name,"Mac",this.quota,Date.now()/1000);
   }
 
   modelInfo(role) {
@@ -193,68 +184,7 @@ export default class RoleLauncher extends View {
     });
   }
 
-  mainSplit(role, primary, disabled, t) {
-    const trigger = Button.new("main-resume-trigger").h(42).px(8).rounded_r(4)
-      .text_size(11.5).text_color(disabled ? t.dim : t.foreground).disabled(disabled)
-      .hover(s=>s.bg(t.hover)).focus(s=>s.border_color(t.accent))
-      .accessibility_label("메인 대화 이어가기").tooltip("이전 대화를 이어가거나 다른 공급사로 작업 인수").child("Resume ▾");
-    const menu = v_flex().w(148).p(4).gap(2).rounded(5).bg(t.popover).border_1().border_color(t.border)
-      .children([["claude","Claude Code"],["codex","Codex"],["agy","agy"]].map(([provider,name]) =>
-        Button.new("main-resume-"+provider).h(30).w_full().px(8).rounded(3)
-          .text_size(12).text_color(t.foreground).hover(s=>s.bg(t.hover))
-          .accessibility_label(name+" 대화 이어가기")
-          .on_click((_e,cx)=>{
-            this.resumeOpen = false;
-            cx.notify();
-            if(provider==="agy") this.openPicker("agy-history");
-            else this.launch(role,cx,provider);
-          }).child(name)))
-      .child(Button.new("main-takeover").h(34).w_full().px(8).rounded(3).text_size(12)
-        .text_color(t.foreground).hover(s=>s.bg(t.hover)).accessibility_label("작업 문맥 확인 및 인수")
-        .on_click(()=>{ this.resumeOpen=false; this.openPicker("takeover"); }).child("작업 문맥 · 인수…"));
-    return h_flex().flex_1().min_w(166).h(44).items_center().rounded(5).bg(t.surface).border_1().border_color(t.border)
-      .child(primary)
-      .child(Button.new("main-model-once").h(42).px(5).disabled(disabled).text_size(11.5).text_color(t.foreground)
-        .accessibility_label("이번 메인 세션 모델 선택").tooltip("이번 메인 세션의 모델과 추론 레벨 선택")
-        .hover(s=>s.bg(t.hover)).focus(s=>s.border_color(t.accent)).on_click(()=>this.openPicker("once")).child("모델 ▾"))
-      .child(div().w(1).h(26).flex_none().bg(t.border))
-      .child(Popover.new("main-resume-picker").anchor("bottom_left").open(Boolean(this.resumeOpen && !disabled))
-        .on_open_change((open,cx)=>{this.resumeOpen = open && !disabled; cx.notify();})
-        .trigger(trigger).content(menu));
-  }
-
   render() {
-    const t = theme();
-    const target = currentTarget();
-    const disabled = Boolean(this.pending || target.error);
-    return v_flex().size_full().px(10).py(7).gap(6).bg(t.chrome).border_b(1).border_color(t.border)
-      .child(h_flex().gap(10).items_center()
-        .child(div().flex_none().text_size(12).font_semibold().text_color(t.foreground).child("새 역할 세션"))
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted)
-          .tooltip(target.folder ?? target.error ?? "클릭 시 현재 경로 확인").child(target.folder ? `현재 경로 · ${target.folder}` : target.error ? "터미널 선택" : "현재 경로 확인 예정"))
-        .child(this.quotaLabel("Claude", t)).child(this.quotaLabel("Codex", t)).child(this.quotaLabel("agy", t))
-        .child(Button.new("turn-tps-open").h(26).px(8).text_size(11.5).text_color(t.foreground)
-          .hover(s=>s.bg(t.hover)).accessibility_label("턴 TPS 리포트 열기")
-          .on_click((_e,cx)=>{this.refreshTps(cx);openOverlay({mod:"tps-report",kind:"dialog",width:720,height:510});})
-          .child("TPS 리포트"))
-        .child(Button.new("role-model-settings-open").h(26).px(10).rounded(5).border_1().border_color(t.border)
-          .bg(t.surface).text_color(t.foreground).text_size(11.5).hover(s=>s.bg(t.hover)).focus(s=>s.border_color(t.accent))
-          .accessibility_label("역할별 모델 설정 열기").on_click(()=>this.openModels()).child("모델 설정")))
-      .child(h_flex().gap(8).children(ROLES.map(role => {
-        const main = role.id === "main";
-        const primary = Button.new(`role-${role.id}`).flex_1().min_w(0).h(main ? 42 : 44).px(6)
-          .when(main,b=>b.rounded_l(4)).when(!main,b=>b.rounded(5).border(1).border_color(t.border)).bg(t.surface)
-          .text_color(disabled ? t.dim : t.foreground).disabled(disabled)
-          .accessibility_label(`${role.label}, ${this.modelInfo(role).display}, 새 세션 열기`)
-          .tooltip(`${role.detail}\n${this.modelInfo(role).model}\n매번 새 세션 · ${target.folder ?? "터미널을 선택하세요"}`)
-          .hover(s => s.bg(t.hover)).active(s => s.bg(t.selected)).focus(s => s.border_color(t.accent))
-          .on_click((_event, cx) => this.launch(role, cx))
-          .child(v_flex().items_center().gap(1)
-            .child(div().text_size(12.5).font_semibold().child(this.pending === role.id ? "여는 중…" : role.label))
-            .child(div().text_size(10.5).text_color(disabled ? t.dim : t.muted).truncate().child(this.modelInfo(role).display)));
-        return main ? this.mainSplit(role,primary,disabled,t) : primary;
-      })))
-      .child(div().min_w(0).truncate().text_size(10.5).text_color(this.error ? t.blocked : t.muted)
-        .tooltip(target.error || this.message).child(target.error || this.message));
+    return renderToolbar(this,ROLES,currentTarget());
   }
 }

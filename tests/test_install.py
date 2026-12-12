@@ -87,6 +87,13 @@ class InstallTest(unittest.TestCase):
                 role = config/"herdr-core/templates/main.md"
                 self.assertFalse(role.exists())
                 install.install(source,False)
+                for mod, name in install.SHARED_UI.items():
+                    self.assertEqual((app/"mods"/mod/name).read_bytes(),(source/"src/mods"/mod/name).read_bytes())
+                layout = app/"layouts/role-workspace.json"
+                base = home/".local/state/herdr-customs/layouts/role-workspace.json"
+                previous = layout.read_text().replace('"px": 54','"px": 116')
+                base.write_text(previous)
+                layout.write_text(previous.replace('"px": 268','"px": 300'))
                 role.write_text(role.read_text().replace("claude-opus-5-5","claude-sonnet-5-5").replace(
                     "--name herdr-main","--effort high --name herdr-main")+"\nlocal notes\n")
                 pre_update=role.read_text()
@@ -103,13 +110,16 @@ class InstallTest(unittest.TestCase):
                 self.assertIn("claude-sonnet-5-5",role.read_text())
                 self.assertIn("--effort high",role.read_text())
                 self.assertIn("local notes",role.read_text())
+                self.assertIn('"px": 300',layout.read_text())
+                self.assertIn('"px": 54',layout.read_text())
+                self.assertNotIn('"px": 116',layout.read_text())
                 self.assertNotIn("목표와 결정의 담당자",role.read_text())
                 with contextlib.redirect_stdout(io.StringIO()) as preview:
                     install.install(source,True)
                 self.assertIn("변경 예정 0개",preview.getvalue())
                 self.assertTrue((app/"mods/math-view/main.js").is_file())
                 self.assertEqual(install.subprocess.run([tools/"herdr-math","--check"]).returncode, 0)
-                for mod in (app/"mods").glob("*/main.js"):
+                for mod in (app/"mods").glob("*/*.js"):
                     install.subprocess.run(["node","--input-type=module","--check"],input=mod.read_bytes(),check=True)
 
     def test_math_markdown_split(self):

@@ -1,0 +1,144 @@
+// Shared desktop controls. Launch commands and account selection stay on the host.
+import { div, svg } from "gpui-kit";
+import { Button, Popover, h_flex, v_flex } from "gpui-base";
+import { theme, settings, openOverlay } from "herdr";
+
+const glyphs = {main:"plus", code:"terminal", planner:"square-pen", architect:"layers", reviewer:"circle-check"};
+const providers = [["claude","Claude Code"],["codex","Codex"],["agy","agy"]];
+const icon = (name, size, color) => svg("mods/workspace-chrome/"+name+".svg").size(size).flex_none().text_color(color);
+const rule = t => div().h(1).w_full().flex_none().bg(t.border);
+
+export function density(width) {
+  return {models:width>=900, quotas:width>=1130, icons:width<560, fold:width<310};
+}
+
+export function quotaInfo(name, host, quota, now) {
+  const record=quota?.[name];
+  const stale=Boolean(record?.at && now-record.at>600);
+  const windows=(record?.windows || []).filter(w=>w && Number.isFinite(w.left) &&
+    (w.reset>now || (name==="agy" && !w.reset && now-record.at<600)));
+  const short = label => label.endsWith("5시간") ? "5h" : label.endsWith("주간") ? "주간" : label;
+  const summary=windows.map(w=>short(w.label)+" "+w.left+"%").join("  ·  ");
+  return {name,host,windows,stale,at:record?.at,
+    summary: summary ? summary+(stale?" *":"") : quota ? "조회 불가" : "조회 중"};
+}
+
+function stamp(seconds) {
+  const d=new Date(seconds*1000);
+  return (d.getMonth()+1)+"/"+d.getDate()+" "+d.getHours()+":"+String(d.getMinutes()).padStart(2,"0");
+}
+
+function control(id,t) {
+  return Button.new(id).h(38).px(9).rounded(6).text_size(12.5).text_color(t.foreground)
+    .hover(s=>s.bg(t.hover)).active(s=>s.bg(t.selected)).focus(s=>s.bg(t.selected));
+}
+
+function popover(view,id,trigger,menu,right=false,disabled=false) {
+  return Popover.new(id).anchor(right?"top_right":"top_left").open(view.menu===id && !disabled)
+    .on_open_change((open,cx)=>{
+      if(open && !disabled) view.menu=id;
+      else if(view.menu===id) view.menu=null;
+      cx.notify();
+    }).trigger(trigger).content(menu);
+}
+
+function action(view, fn) {
+  return (_event,cx)=>{view.menu=null; cx.notify(); fn(cx);};
+}
+
+function sessionMenu(view,roles,mode,t) {
+  const item=(id,label,fn,glyph)=>control(id,t).h(32).w_full().accessibility_label(label)
+    .on_click(action(view,fn))
+    .child(h_flex().w_full().items_center().gap(9)
+      .when(Boolean(glyph),el=>el.child(icon(glyph,15,t.muted))).child(label));
+  return v_flex().w(210).p(5).gap(3).rounded(8).bg(t.popover).border_1().border_color(t.border)
+    .when(mode.fold,el=>el.children(roles.slice(1).map(role=>
+      item("alt-"+role.id,role.label+" 세션 열기",cx=>view.launch(role,cx),glyphs[role.id]))).child(rule(t)))
+    .child(item("main-model-once","이번만 모델 선택…",()=>view.openPicker("once"),"square-pen"))
+    .child(item("main-takeover","작업 인수…",()=>view.openPicker("takeover"),"layers"))
+    .child(rule(t))
+    .child(div().px(9).pt(5).text_size(11).text_color(t.muted).child("대화 이어가기"))
+    .children(providers.map(([id,label])=>item("main-resume-"+id,label,
+      cx=>id==="agy"?view.openPicker("agy-history"):view.launch(roles[0],cx,id))));
+}
+
+function roleControl(view,role,target,mode,t,disabled) {
+  const main=role.id==="main", info=view.modelInfo(role);
+  const pending=view.pending===role.id || (main && view.pending?.startsWith("resume-"));
+  const label=pending?"여는 중…":role.label;
+  const detail=[role.detail,info.model+(info.effort && info.effort!=="default"?" · "+info.effort:""),
+    target.error || target.folder || "현재 터미널 경로"].join("\n");
+  return control("role-"+role.id,t).disabled(disabled)
+    .when(main,b=>b.rounded_r(0)).when(mode.icons,b=>b.w(34).px(0))
+    .accessibility_label(role.label+", "+info.display+", 새 세션 열기").tooltip(role.label+" · "+detail)
+    .on_click((_event,cx)=>view.launch(role,cx))
+    .child(h_flex().items_center().gap(8)
+      .child(icon(pending?"spinner":glyphs[role.id],17,disabled?t.dim:main?t.accent:t.muted)
+        .when(Boolean(pending),el=>el.spin(900)))
+      .when(!mode.icons,el=>el.child(v_flex().gap(1)
+        .child(div().text_size(13).font_semibold().text_color(disabled?t.dim:t.foreground).child(label))
+        .when(mode.models,box=>box.child(div().max_w(103).truncate().text_size(11)
+          .text_color(disabled?t.dim:t.muted).child(info.display))))));
+}
+
+function usageMenu(view,rows,t) {
+  return v_flex().w(310).p(12).gap(10).rounded(8).bg(t.popover).border_1().border_color(t.border)
+    .text_color(t.foreground).text_size(12)
+    .child(h_flex().justify_between().items_center()
+      .child(div().font_semibold().child("잔여 한도"))
+      .child(control("quota-refresh",t).h(26).text_size(11.5).on_click((_e,cx)=>view.refreshQuota(cx)).child("새로고침")))
+    .children(rows.map(row=>v_flex().gap(4)
+      .child(h_flex().justify_between().items_center()
+        .child(div().font_semibold().child(row.name+" · "+row.host))
+        .child(div().text_color(row.stale?t.working:t.muted).text_size(11)
+          .child(row.at?stamp(row.at)+(row.stale?" 이전 기록":" 확인"):"")))
+      .when(!row.windows.length,el=>el.child(div().text_color(t.muted).child(row.summary)))
+      .children(row.windows.map(w=>h_flex().items_center().gap(8)
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(w.label))
+        .child(div().text_size(11).text_color(t.muted).child(w.reset?stamp(w.reset)+" 갱신":""))
+        .child(div().font_semibold().child(w.left+"%"))))))
+    .child(rule(t))
+    .child(control("turn-tps-open",t).h(30).w_full().bg(t.surface)
+      .on_click(action(view,cx=>{
+        view.refreshTps(cx);
+        openOverlay({mod:"tps-report",kind:"dialog",width:720,height:510});
+      })).child("TPS 리포트 열기"));
+}
+
+export function renderToolbar(view,roles,target) {
+  const t=theme(), disabled=Boolean(view.pending || target.error);
+  const mode=density((view.width ?? 800)/(settings().zoom || 1));
+  const rows=["Claude","Codex","agy"].map(name=>view.quotaInfo(name));
+  const primary=roleControl(view,roles[0],target,mode,t,disabled);
+  const arrow=control("main-resume-trigger",t).w(29).px(0).rounded_l(0).disabled(disabled)
+    .accessibility_label("메인 세션 옵션").tooltip("이번만 모델 선택 · 작업 인수 · 대화 이어가기")
+    .child(icon("chevron-down",14,disabled?t.dim:t.foreground));
+  const quota=control("usage",t).accessibility_label("잔여 한도와 TPS 리포트")
+    .tooltip("사용량 상세 · 갱신 시각 · TPS 리포트")
+    .child(h_flex().items_center().gap(8)
+      .when(mode.quotas,el=>el.child(h_flex().items_center().gap(20).children(rows.map(row=>
+        v_flex().gap(1)
+          .child(div().text_size(12).font_semibold().text_color(t.foreground).child(row.name))
+          .child(div().max_w(122).truncate().text_size(11).text_color(row.stale?t.working:t.muted).child(row.summary))))))
+      .when(!mode.quotas && !mode.icons,el=>el.child("잔여 한도"))
+      .when(mode.icons,el=>el.child(icon("clock",16,t.muted)))
+      .when(!mode.icons,el=>el.child(icon("chevron-down",13,t.muted))));
+  const folder=target.folder?.split(/[\\/]/).filter(Boolean).at(-1) || target.folder;
+  const status=target.error || (view.pending || view.error ? view.message : "");
+  return h_flex().id("role-toolbar").size_full().min_w(0).px(mode.icons?5:10).gap(mode.icons?1:5)
+    .items_center().bg(t.chrome).border_b(1).border_color(t.border)
+    .on_size_change(({width},cx)=>{if(view.width!==width){view.width=width;cx.notify();}})
+    .child(h_flex().flex_none().items_center().rounded(6).bg(t.selected)
+      .child(primary).child(div().w(1).h(21).bg(t.border))
+      .child(popover(view,"session-menu",arrow,sessionMenu(view,roles,mode,t),false,disabled)))
+    .when(!mode.fold,el=>el.children(roles.slice(1).map(role=>roleControl(view,role,target,mode,t,disabled))))
+    .child(h_flex().min_w(0).flex_1().items_center().px(mode.icons?0:8).gap(6)
+      .when(!mode.icons && !status && Boolean(folder),el=>el.child(icon("folder",14,t.dim)))
+      .when(!mode.icons,el=>el.child(div().min_w(0).truncate().text_size(11.5)
+        .text_color(status?t.blocked:t.muted).tooltip(status || target.folder || "현재 터미널")
+        .child(status || folder || ""))))
+    .child(popover(view,"quota-menu",quota,usageMenu(view,rows,t),true))
+    .child(div().w(1).h(20).bg(t.border))
+    .child(control("role-model-settings-open",t).w(34).px(0).tooltip("역할별 모델 설정")
+      .accessibility_label("역할별 모델 설정 열기").on_click(()=>view.openModels()).child(icon("settings",17,t.muted)));
+}

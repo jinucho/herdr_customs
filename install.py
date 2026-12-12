@@ -14,6 +14,7 @@ from datetime import datetime
 
 ROLES = ("main", "code", "planner", "architect", "reviewer")
 MODS = ("role-launcher", "role-model-settings", "tps-report", "math-view")
+SHARED_UI = {"role-launcher": "toolbar.js", "role-model-settings": "takeover.js"}
 
 
 def executable(name):
@@ -105,6 +106,8 @@ def install(source, dry_run, backend=False):
         add(dest, header+body, dest.stat().st_mode & 0o777 if dest.exists() else 0o644)
         add(base, incoming, 0o600)
 
+    if not backend:
+        add_shared_ui(files, source, app)
     for mod in (() if backend else MODS):
         for name in ("main.js", "mod.json"):
             code = (source / "src/mods" / mod / name).read_text(encoding="utf8")
@@ -209,6 +212,11 @@ def merge_prompt(local, base, incoming, role):
         return result.stdout.decode("utf8")
 
 
+def add_shared_ui(files, source, app):
+    for mod, name in SHARED_UI.items():
+        files[app/"mods"/mod/name] = ((source/"src/mods"/mod/name).read_bytes(), 0o644)
+
+
 def manage_layout(files, target, source):
     base = Path.home()/".local/state/herdr-customs/layouts"/target.name
     incoming = source.read_text(encoding="utf8")
@@ -230,7 +238,7 @@ if __name__ == "__main__":
         source = Path(__file__).resolve().parent
         if os.name == "nt":
             from windows.setup import install_windows
-            install_windows(source, args.wsl_distro, args.dry_run, apply_files, manage_layout)
+            install_windows(source, args.wsl_distro, args.dry_run, apply_files, manage_layout, add_shared_ui)
         elif sys.platform == "darwin" or args.wsl_backend:
             install(source, args.dry_run, args.wsl_backend)
         else:

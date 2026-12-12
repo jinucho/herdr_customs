@@ -1,4 +1,5 @@
 import { View, div } from "gpui-kit";
+import { takeoverDialog } from "./takeover.js";
 import { Button, Select, Popup, h_flex, v_flex } from "gpui-base";
 import { exec, theme, props, closeOverlay, setShared, notify, nextCommand, window } from "herdr";
 
@@ -91,7 +92,7 @@ export default class ModelSettings extends View {
   }
 
   loadContexts(cx) {
-    this.loading=true; this.error=""; this.contexts=[];
+    this.loading=true; this.error=""; this.contexts=[]; this.selectedTicket=null;
     cx.spawn(async cx=>{
       try {
         const folder=this.dialog.folder;
@@ -100,6 +101,7 @@ export default class ModelSettings extends View {
           : await exec("@BIN@/herdr-delegate",["contexts","--cwd",folder],{on:"wsl",timeout:20000});
         if(result.code!==0) throw Error(result.stderr.trim() || "작업 목록을 읽지 못했습니다.");
         this.contexts=JSON.parse(result.stdout);
+        if(this.contexts.length===1) this.selectedTicket=this.contexts[0].ticket;
       } catch(e) { this.error=String(e.message || e); }
       finally { this.loading=false; cx.notify(); }
     });
@@ -346,29 +348,7 @@ export default class ModelSettings extends View {
       .border_color(primary?t.solid:t.border).bg(primary?t.solid:t.surface)
       .text_color(primary?t.solid_foreground:t.foreground).text_size(12).disabled(busy)
       .hover(s=>s.opacity(0.88)).focus(s=>s.border_color(t.accent)).on_click(action).child(label);
-    if(this.mode==="takeover") {
-      const providers=[["claude","Claude Code"],["codex","Codex"],["agy","agy"]];
-      return v_flex().size_full().p(18).gap(10).bg(t.popover).text_color(t.foreground)
-        .child(h_flex().items_center().justify_between()
-          .child(div().font_semibold().child("메인 작업 인수"))
-          .child(button("contexts-close","닫기",()=>closeOverlay(props().overlay))))
-        .child(div().text_size(12).truncate().text_color(t.muted).child(this.dialog.folder))
-        .child(div().text_size(12).child("선택한 작업의 요약과 자식 회신을 새 메인으로 넘깁니다."))
-        .when(this.loading,el=>el.child("작업을 확인하는 중…"))
-        .when(Boolean(this.error),el=>el.child(div().text_color(t.blocked).child(this.error)))
-        .when(!this.loading && !this.error && !this.contexts.length,el=>el.child("이 폴더에 저장된 메인 요약이나 위임이 없습니다."))
-        .child(v_flex().id("context-list").min_h(0).flex_1().overflow_y_scroll().gap(8)
-          .children(this.contexts.map(row=>{
-            const date=new Date(row.updated);
-            const when=(date.getMonth()+1)+"/"+date.getDate()+" "+date.getHours()+":"+String(date.getMinutes()).padStart(2,"0");
-            const source=(row.agent || "기존 세션").split(":")[0]+" · "+row.owner;
-            return v_flex().id("main-"+row.ticket).flex_none().p(10).gap(6).border_1().border_color(t.border).rounded(5)
-              .child(div().text_size(11.5).text_color(t.muted).child(when+" · "+source+" · 위임 "+row.jobs+"건 · 미확인 "+row.unconfirmed+"건"))
-              .child(div().text_size(13).child((row.preview || "위임 기록").replace(/\s+/g," ").slice(0,135)))
-              .child(h_flex().gap(6).children(providers.map(([key,label])=>
-                button("claim-"+key+"-"+row.ticket,label,(_e,cx)=>this.submitPick(row.ticket,key,cx)))));
-          })));
-    }
+    if(this.mode==="takeover") return takeoverDialog(this,t);
     if(this.mode==="agy-history") {
       return v_flex().size_full().p(18).gap(10).bg(t.popover).text_color(t.foreground)
         .child(h_flex().items_center().justify_between()

@@ -15,7 +15,7 @@ def resolve(name, *candidates):
     raise ValueError(f"{name} 실행 파일을 찾을 수 없습니다.")
 
 
-def install_windows(source, distro, dry_run, apply_files, manage_layout):
+def install_windows(source, distro, dry_run, apply_files, manage_layout, add_shared_ui):
     local = Path(os.environ["LOCALAPPDATA"])
     roaming = Path(os.environ["APPDATA"])
     app = Path(os.getenv("HERDR_APP_HOME") or Path.home()/".config/herdr-app").absolute()
@@ -49,6 +49,7 @@ def install_windows(source, distro, dry_run, apply_files, manage_layout):
         text = path.read_text(encoding="utf8")
         text = re.sub(r"@([A-Z_]+)@",lambda m:json.dumps(markers[m[1]],ensure_ascii=False)[1:-1],text)
         files[target] = (text.encode("utf8"),0o644)
+    add_shared_ui(files, source, app)
     mods = ["role-launcher","role-model-settings","wsl-home-tabs","wsl-home-spaces","wsl-home-menu","tps-report"]
     for mod in mods:
         folder = source/("src" if mod=="tps-report" else "windows")/"mods"/mod
