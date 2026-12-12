@@ -10,7 +10,7 @@ function taskRow(view,row,t) {
   const when=(date.getMonth()+1)+"/"+date.getDate()+" "+date.getHours()+":"+String(date.getMinutes()).padStart(2,"0");
   const source=names[row.agent?.split(":")[0]] || "기존 세션";
   const title=(row.preview || "위임 기록").replace(/\s+/g," ").trim();
-  const info=when+"   ·   "+source+"   ·   "+row.owner+"   ·   위임 "+row.jobs+"건";
+  const info=when+"   ·   "+source+"   ·   "+row.owner+"   ·   위임 "+row.jobs+"건"+(row.automatic_at?"   ·   자동 기록":"");
   return Button.new("task-"+row.ticket).h(62).w_full().flex_none().px(12).rounded(6)
     .border_1().border_color(selected?t.accent:t.border).bg(selected?t.selected:t.surface)
     .accessibility_label(title+" · "+info+(selected?" · 선택됨":"")).tooltip(title)

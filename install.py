@@ -76,7 +76,8 @@ def install(source, dry_run, backend=False):
             compile(content, name, "exec")
         add(bin_dir / name, content, 0o755)
 
-    add(bin_dir / "herdr-policy.cjs", (source / "src/bin/herdr-policy.cjs").read_text(encoding="utf8"))
+    for name in ("herdr-activity.cjs", "herdr-autosave.cjs", "herdr-policy.cjs"):
+        add(bin_dir / name, (source / "src/bin" / name).read_text(encoding="utf8"))
     add(bin_dir / "herdr-relay.cjs", (source / "src/bin/herdr-relay.cjs").read_text(encoding="utf8"))
     add(bin_dir / "herdr-context.cjs", (source / "src/bin/herdr-context.cjs").read_text(encoding="utf8"))
     add(bin_dir / "herdr-work.cjs", (source / "src/bin/herdr-work.cjs").read_text(encoding="utf8"))
@@ -120,6 +121,7 @@ def install(source, dry_run, backend=False):
         manage_layout(files, layout, source / "src/layouts/role-workspace.json")
 
     def verify():
+        subprocess.run([tools["node"],"-e","require(process.argv[1])",bin_dir/"herdr-autosave.cjs"],check=True,timeout=20)
         subprocess.run([bin_dir/"herdr-delegate","--help"],stdout=subprocess.DEVNULL,check=True,timeout=20)
         for role in ROLES:
             subprocess.run([bin_dir / "herdr-role-session", "--check", role], check=True, timeout=30)

@@ -18,7 +18,7 @@ function operations(role) {
   if (role==="planner") return common+" 계획과 검증 기준만 회신한 뒤 멈춘다. 실제 CLI 모드는 Herdr 실행기가 정한다.";
   if (role!=="main") return common;
   return [common, "Herdr 작업 인계 규칙. 아래 하위 명령은 "+delegate+" 뒤에 붙여 프로젝트 루트에서 실행한다.",
-    "두 단계 이상인 작업은 목표·조건을 파악했을 때, 합의나 중요 변경·검증 후, 중단·전환·완료 전에 checkpoint --task '현재까지의 전체 요약'으로 갱신한다. 목표, 합의와 제외 범위, 진행 상태, 파일 경로, 검증 결과, 다음 행동을 5천 자 이내로 기록한다. 비밀이나 대화 전문은 제외한다.",
+    "Herdr가 대화에서 요청과 진행 상황을 자동으로 추린다. 중요한 합의와 제외 범위, 사용자의 명시적 저장 요청은 checkpoint --task '현재까지의 전체 요약'으로 별도 보존한다. 목표, 진행, 검증, 다음 단계를 5천 자 이내로 기록하고 비밀이나 대화 전문은 제외한다. 인수 시 자동 기록은 참고 자료로만 사용하고 실제 파일과 검증 결과를 확인한다.",
     "새 위임은 --work-key를 사용하고 같은 작업은 기존 키 또는 --continue로 잇는다. list로 찾고 results --continue 위임ID로 원 요청과 결과를 확인한다. delegation_id와 dispatch가 모두 일치해야 해당 회차의 완료로 본다.",
     "회신을 실제 확인한 뒤 ack --report 번호 --state read, 반영한 뒤 ack --report 번호 --state applied를 사용한다.",
     "이어서 작업할 때 context로 인계 요약과 미확인 보고를 확인한다. 현재 연결이 없으면 contexts로 후보를 찾는다. 사용자가 선택한 작업만 takeover --from 티켓으로 인수한다. 저장한 요청·보고는 과거 자료로 취급한다. 이전 메인 작업과 중복 실행하지 않는다."
@@ -72,7 +72,7 @@ function agyRestrictions() {
   return {ask:saved.ask || [],deny:saved.deny || []};
 }
 
-function agyAgent(role, instructions) {
+function agyAgent(role, instructions, salt="") {
   if (!roles.includes(role)) throw Error("Unknown Herdr role");
   const rules = operations(role);
   if (!instructions.includes(rules)) instructions += "\n"+rules;
@@ -80,7 +80,7 @@ function agyAgent(role, instructions) {
   if (!instructions.includes(scopeNote)) instructions += "\n"+scopeNote;
   const reporting = "Herdr의 세션 간 통신은 역할 지침의 herdr-delegate 명령을 사용한다. 메인은 results로 결과를 조회하고, 자식은 report로 회신한다.";
   if (!instructions.includes(reporting)) instructions += "\n"+reporting;
-  const digest = createHash("sha256").update(capabilities+"\n"+instructions).digest("hex").slice(0,12);
+  const digest = createHash("sha256").update(capabilities+"\n"+instructions+salt).digest("hex").slice(0,12);
   const name = "herdr-"+role+"-"+digest;
   const dir = path.join(os.homedir(),".gemini","config","agents",name);
   fs.mkdirSync(dir,{recursive:true,mode:0o700});
@@ -157,6 +157,14 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
       delegate+" takeover --from "+takeover+
       "\n이 명령은 같은 메인에서 재시도해도 안전합니다. 실패하면 사유를 알리고 중단하세요. 성공하면 전달받은 목표, 진행 중인 위임과 미확인 결과, 다음 단계를 짧게 알려주세요. 이전 요청을 재실행하거나 새 위임을 시작하지 말고 기다리세요.");
   }
+  const monitoring=role==="main" && materialize && hc && process.env.HC_TERMINAL_ID && process.env.HERDR_AUTOSAVE!=="0";
+  function monitor(binding) {
+    if(!monitoring)return;
+    try {
+      require("./herdr-autosave.cjs").start({provider,hc,store:ledger,cwd:source,takeover,...binding});
+    } catch {console.error("Herdr 자동 기록을 시작하지 못했습니다. 수동 checkpoint를 사용할 수 있습니다.");}
+  }
+  const option=key=>args.includes(key)?args[args.indexOf(key)+1]:undefined;
   let flags;
   if (provider === "codex") {
     // The sandbox cannot access the core lock/socket. Keep those on the host
@@ -177,6 +185,7 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
     for (let i=0;i<args.length;i++) if (args[i].startsWith(prefix)) {
       args[i]=prefix+quote([...new Set([...JSON.parse(args[i].slice(prefix.length)),...Object.keys(env)])]);
     }
+    monitor({relay:env.HERDR_ROLE_RELAY});
     if (role==="main") return {env,cwd:source,argv:[process.execPath,require.resolve("./herdr-relay.cjs"),
       role,source,env.HERDR_ROLE_RELAY,argv[0],...flags,...args,...tail]};
   } else {
@@ -193,18 +202,22 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
         return ["Read","Edit"].map(tool => tool+"(/"+absolute+"/**)");
       });
       flags.push("--settings",quote({permissions:{allow:fileRules}}));
+      monitor({session:option("--session-id")});
       if (role === "planner" && !args.includes("ExitPlanMode")) flags.push("--disallowedTools","ExitPlanMode");
     }
     else {
       // All three CLIs keep the original cwd for trust, project rules and resume.
       // agy's native sandbox applies explicit path denies inside a workspace.
-      const idx = args.indexOf("--agent");
+      const idx = args.indexOf("--agent"), session=option("--conversation");
+      let alias;
       if (materialize && idx>=0 && new RegExp("^herdr-"+role+"-[0-9a-f]{12}$").test(args[idx+1])) {
         const file = path.join(os.homedir(),".gemini","config","agents",args[idx+1],"agent.md");
         const definition = fs.readFileSync(file,"utf8").replaceAll("\r\n","\n");
         const end = definition.indexOf("\n---\n");
         if (end<0) throw Error("Invalid Herdr agy agent: "+file);
-        args[idx+1] = agyAgent(role,definition.slice(end+5).trim());
+        const unique=monitoring && !session;
+        args[idx+1] = agyAgent(role,definition.slice(end+5).trim(),unique?randomUUID():"");
+        if(unique)alias=args[idx+1];
       }
       const allowed = writes.map(dir => "write_file("+dir+")");
       const permissions = {...agyRestrictions(),allow:allowed};
@@ -219,6 +232,7 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
       const relay = relayDirectory();
       allowed.push("write_file("+relay+")");
       flags.push("--settings",quote({enableTerminalSandbox:true,toolPermission:"proceed-in-sandbox",permissions}));
+      monitor({alias,session});
       return {env,cwd:source,argv:[process.execPath,require.resolve("./herdr-relay.cjs"),role,source,relay,argv[0],...flags,...args,...tail]};
     }
     if (checking) {

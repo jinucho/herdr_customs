@@ -72,7 +72,7 @@ for($i=0;$proc -and $i -lt 5;$i++){
   # Ignore only that short-lived RPC adapter. Other ambiguous trees still fail.
   $children=@($procs | Where-Object {
     $_.ParentProcessId -eq $proc.ProcessId -and $_.Name -notin @('conhost.exe','OpenConsole.exe') -and
-    -not ($_.Name -eq 'node.exe' -and $_.CommandLine -match '\\windows-role\.cjs"?\s+"?delegate"?\s+"?--relay-stdin"?\s*$')
+    -not ($_.Name -eq 'node.exe' -and $_.CommandLine -match '\\(?:windows-role\.cjs"?\s+"?delegate"?\s+"?--relay-stdin"?\s*$|herdr-autosave\.cjs"?\s+"?--follow\b)')
   })
   if($children.Count -ne 1){break}
   $proc=$children[0]
@@ -321,6 +321,31 @@ function boundReport([file,ns,id,token,exe],kind,body,requestId) {
   } finally {db.close();}
 }
 
+function openLedger(store) {
+  const dbFile=path.join(store,"work.sqlite3");
+  fs.mkdirSync(store,{recursive:true,mode:0o700});
+  const db=new DatabaseSync(dbFile);
+  try {
+    db.exec("PRAGMA busy_timeout=15000");
+    if (db.prepare("PRAGMA user_version").get().user_version<2) tx(db,()=>{
+      db.exec(`
+      CREATE TABLE IF NOT EXISTS work(ns TEXT,id TEXT,role TEXT,cwd TEXT,work_key TEXT,title TEXT,provider TEXT,spec TEXT,
+      conversation TEXT,parent TEXT,parent_ms INTEGER,child TEXT,child_ms INTEGER,started INTEGER DEFAULT 0,updated INTEGER,
+      PRIMARY KEY(ns,id), UNIQUE(ns,cwd,role,work_key));
+      CREATE TABLE IF NOT EXISTS reports(number INTEGER PRIMARY KEY, ns TEXT NOT NULL,work_id TEXT NOT NULL,
+        dispatch INTEGER NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL,sent INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(ns,work_id,dispatch,kind,body));`);
+      const columns=db.prepare("PRAGMA table_info(work)").all().map(c=>c.name);
+      if(!columns.includes("binding")) db.exec("ALTER TABLE work ADD COLUMN binding TEXT");
+      if(!columns.includes("parent_agent")) db.exec("ALTER TABLE work ADD COLUMN parent_agent TEXT");
+      if(!columns.includes("dispatch")) db.exec("ALTER TABLE work ADD COLUMN dispatch INTEGER NOT NULL DEFAULT 0");
+      migrate(db);
+      db.exec("PRAGMA user_version=2");
+    });
+    return db;
+  } catch (error) {db.close();throw error;}
+}
+
 function run(args,config) {
   if (args.length===1 && args[0]==="--relay-stdin") args=JSON.parse(fs.readFileSync(0,"utf8"));
   const hc=config.call || hcClient(config.hc);
@@ -360,25 +385,8 @@ function run(args,config) {
   }
   if(!["report","results","list",...roles,...contextCommands].includes(action)) throw Error("Unknown Herdr command");
   if(action==="contexts" && !fs.existsSync(dbFile)) return [];
-  fs.mkdirSync(store,{recursive:true,mode:0o700});
-  const db=new DatabaseSync(dbFile);
+  const db=openLedger(store);
   try {
-    db.exec("PRAGMA busy_timeout=15000");
-    if (!db.prepare("PRAGMA user_version").get().user_version) tx(db,()=>{
-      db.exec(`
-      CREATE TABLE IF NOT EXISTS work(ns TEXT,id TEXT,role TEXT,cwd TEXT,work_key TEXT,title TEXT,provider TEXT,spec TEXT,
-      conversation TEXT,parent TEXT,parent_ms INTEGER,child TEXT,child_ms INTEGER,started INTEGER DEFAULT 0,updated INTEGER,
-      PRIMARY KEY(ns,id), UNIQUE(ns,cwd,role,work_key));
-      CREATE TABLE IF NOT EXISTS reports(number INTEGER PRIMARY KEY, ns TEXT NOT NULL,work_id TEXT NOT NULL,
-        dispatch INTEGER NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL,sent INTEGER NOT NULL DEFAULT 0,
-        UNIQUE(ns,work_id,dispatch,kind,body));`);
-      const columns=db.prepare("PRAGMA table_info(work)").all().map(c=>c.name);
-      if(!columns.includes("binding")) db.exec("ALTER TABLE work ADD COLUMN binding TEXT");
-      if(!columns.includes("parent_agent")) db.exec("ALTER TABLE work ADD COLUMN parent_agent TEXT");
-      if(!columns.includes("dispatch")) db.exec("ALTER TABLE work ADD COLUMN dispatch INTEGER NOT NULL DEFAULT 0");
-      migrate(db);
-      db.exec("PRAGMA user_version=1");
-    });
     const byId=id=>db.prepare("SELECT * FROM work WHERE ns=? AND id=?").get(namespace,id);
     if(action==="report"){
       const id=labels["herdr.delegation"];
@@ -556,7 +564,7 @@ function checkTakeover(hc,source,ticket) {
   if (!contexts.some(row=>row.ticket===ticket)) throw Error("이 프로젝트의 작업 인수 목록을 새로 고치세요.");
 }
 
-module.exports={run,argsFor,codexHistory,claudeHistory,agyHistory,delegatedCodex,boundReport,agentIdentity,checkTakeover};
+module.exports={openLedger,tx,hcClient,directory,run,argsFor,codexHistory,claudeHistory,agyHistory,delegatedCodex,boundReport,agentIdentity,checkTakeover};
 if(require.main===module) {
   if(process.argv[2]==="--private-codex") {
     const [, , ,dir,exe,...args]=process.argv;

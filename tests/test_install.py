@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -40,6 +41,34 @@ class InstallTest(unittest.TestCase):
                     self.assertEqual(result["takeover"],provider)
                 result = install.subprocess.check_output([tools/"herdr-delegate","contexts"],cwd=tmp,timeout=15)
                 self.assertEqual(json.loads(result),[])
+                # Run the installed host follower, including the transition to
+                # the CLI and the final poll after the terminal is closed.
+                os.environ.update(HC_TERMINAL_ID="t1",HC_SESSION="test",HERDR_AUTOSAVE="1",
+                                  CLAUDE_CONFIG_DIR=str(home/".claude"))
+                terminal=home/"terminal.json"
+                info={"address":"t1","created_ms":42,"cwd":tmp,"labels":{"herdr.space":"test"},
+                      "state":"live","foreground":{"name":"claude","pid":812}}
+                terminal.write_text(json.dumps(info))
+                (tools/"hc").write_text('#!/bin/sh\ncat "$HOME/terminal.json"\n')
+                (tools/"claude").write_text(
+                    "#!/usr/bin/env python3\nimport sys,json,os,pathlib\n"
+                    "session=sys.argv[sys.argv.index('--session-id')+1]\n"
+                    "folder=pathlib.Path.home()/'.claude/projects/ubuntu'\n"
+                    "folder.mkdir(parents=True)\n"
+                    "record=dict(type='user',sessionId=session,cwd=os.getcwd(),message=dict(content='Ubuntu test'))\n"
+                    "(folder/(session+'.jsonl')).write_text(json.dumps(record)+'\\n')\n")
+                try:
+                    install.subprocess.run([tools/"herdr-role-session","main"],cwd=tmp,timeout=15,check=True)
+                    deadline=time.monotonic()+10
+                    while time.monotonic()<deadline:
+                        rows=json.loads(install.subprocess.check_output([tools/"herdr-delegate","contexts"],cwd=tmp,timeout=15))
+                        if rows:
+                            break
+                        time.sleep(0.25)
+                    self.assertEqual(rows[0]["preview"],"Ubuntu test")
+                    self.assertTrue(rows[0]["automatic_at"])
+                finally:
+                    terminal.write_text(json.dumps(dict(info,state="dead")))
 
     def test_standalone_claude_quota(self):
         # Windows installs just this script, without the WSL configuration modules.

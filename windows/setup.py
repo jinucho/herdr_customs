@@ -55,7 +55,8 @@ def install_windows(source, distro, dry_run, apply_files, manage_layout, add_sha
         folder = source/("src" if mod=="tps-report" else "windows")/"mods"/mod
         for name in ("main.js","mod.json"):
             add(app/"mods"/mod/name,folder/name)
-    for name in ("herdr-document.cjs","herdr-context.cjs","herdr-work.cjs","herdr-policy.cjs","herdr-relay.cjs","herdr-tps.cjs","agy-tps.cjs"):
+    for name in ("herdr-document.cjs","herdr-context.cjs","herdr-work.cjs","herdr-activity.cjs","herdr-autosave.cjs",
+                 "herdr-policy.cjs","herdr-relay.cjs","herdr-tps.cjs","agy-tps.cjs"):
         add(app/name,source/"src/bin"/name)
     add(app/"windows-role.cjs",source/"windows/windows-role.cjs")
     add(app/"herdr-quota.py",source/"src/bin/herdr-quota")
@@ -64,6 +65,7 @@ def install_windows(source, distro, dry_run, apply_files, manage_layout, add_sha
     manage_layout(files,layout,source/"windows/layouts/role-workspace.json")
     subprocess.run(prefix+["python3",script,"--wsl-backend"]+(["--dry-run"] if dry_run else []),check=True)
     def verify():
+        subprocess.run([node,"-e","require(process.argv[1])",str(app/"herdr-autosave.cjs")],check=True,timeout=20)
         adapter=str(app/"windows-role.cjs")
         subprocess.run([node,adapter,"delegate","--help"],stdout=subprocess.DEVNULL,timeout=20,check=True)
         for provider in ("claude","codex"):
