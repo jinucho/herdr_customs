@@ -53,6 +53,7 @@ export default class RoleLauncher extends View {
         const name = await nextCommand();
         if (name === "models") { this.openModels(); continue; }
         if (name === "main-once") { this.openPicker("once"); continue; }
+        if (name === "main-takeover") { this.openPicker("takeover"); continue; }
         if (name === "main-agy-history") { this.openPicker("agy-history"); continue; }
         if (name.startsWith("pick--")) {
           const [,ticket,value,effort]=name.split("--");
@@ -60,6 +61,7 @@ export default class RoleLauncher extends View {
           if (request && ticket===request.ticket) {
             this.pickRequest=null;
             if(request.mode==="once") this.launch(ROLES[0],cx,null,request.target,["--model",value.replace(/_/g,"."),"--effort",effort]);
+            else if(request.mode==="takeover") this.launch(ROLES[0],cx,null,request.target,["--takeover",effort,"--from",value]);
             else this.launch(ROLES[0],cx,"agy",request.target,["--conversation",value]);
           }
           continue;
@@ -78,10 +80,11 @@ export default class RoleLauncher extends View {
   openPicker(mode) {
     const target=currentTarget();
     if(target.error) { notify({title:target.error,level:"error"}); return; }
+    if(mode==="takeover" && !target.folder) { notify({title:"인수할 프로젝트에서 터미널을 선택하세요.",level:"error"}); return; }
     const ticket=Date.now().toString(36)+Math.random().toString(36).slice(2,8);
     this.pickRequest={ticket,target,mode};
     openOverlay({mod:"role-model-settings",kind:"dialog",width:600,height:mode==="once"?248:466,
-      props:{mode,ticket,windows:Boolean(target.windows)}});
+      props:{mode,ticket,folder:target.folder,windows:Boolean(target.windows)}});
   }
 
   refreshTps(cx) {
@@ -147,7 +150,8 @@ export default class RoleLauncher extends View {
     // not redirect this launch. Query its actual working directory below.
     const { space, terminal } = target;
     const launchArgs = resume ? ["--resume",resume,...selectionArgs] : selectionArgs;
-    const label = resume ? "메인 이어가기 · "+({claude:"Claude Code",codex:"Codex",agy:"agy"}[resume]) : role.label;
+    const provider = resume || (selectionArgs[0]==="--takeover" ? selectionArgs[1] : null);
+    const label = provider ? (resume?"메인 이어가기 · ":"작업 인수 · ")+({claude:"Claude Code",codex:"Codex",agy:"agy"}[provider]) : role.label;
     this.pending = resume ? "resume-"+resume : role.id;
     this.error = false;
     this.message = `${label} 세션을 여는 중…`;
@@ -159,6 +163,8 @@ export default class RoleLauncher extends View {
         const info = JSON.parse(source.stdout);
         if(info.state !== "live") throw new Error("선택한 터미널이 종료되었습니다. 작업할 터미널을 다시 선택하세요.");
         const folder = info.foreground?.cwd || info.cwd;
+        if(selectionArgs[0]==="--takeover" && target.folder!==folder)
+          throw Error("작업 폴더가 바뀌었습니다. 인수할 작업을 다시 선택하세요.");
         if(typeof folder !== "string" || !folder.startsWith("/")) throw new Error("현재 작업 경로를 확인할 수 없습니다. 쉘에서 작업 폴더로 이동한 뒤 다시 시도하세요.");
         const check = await exec(LAUNCHER, ["--check", role.id, ...launchArgs], {cwd:folder, timeout:30000});
         if (check.code !== 0) throw new Error(check.stderr.trim() || "역할 템플릿을 확인할 수 없습니다.");
@@ -191,7 +197,7 @@ export default class RoleLauncher extends View {
     const trigger = Button.new("main-resume-trigger").h(42).px(8).rounded_r(4)
       .text_size(11.5).text_color(disabled ? t.dim : t.foreground).disabled(disabled)
       .hover(s=>s.bg(t.hover)).focus(s=>s.border_color(t.accent))
-      .accessibility_label("메인 대화 이어가기").tooltip("이전 대화를 메인으로 이어가기").child("Resume ▾");
+      .accessibility_label("메인 대화 이어가기").tooltip("이전 대화를 이어가거나 다른 공급사로 작업 인수").child("Resume ▾");
     const menu = v_flex().w(148).p(4).gap(2).rounded(5).bg(t.popover).border_1().border_color(t.border)
       .children([["claude","Claude Code"],["codex","Codex"],["agy","agy"]].map(([provider,name]) =>
         Button.new("main-resume-"+provider).h(30).w_full().px(8).rounded(3)
@@ -202,7 +208,10 @@ export default class RoleLauncher extends View {
             cx.notify();
             if(provider==="agy") this.openPicker("agy-history");
             else this.launch(role,cx,provider);
-          }).child(name)));
+          }).child(name)))
+      .child(Button.new("main-takeover").h(34).w_full().px(8).rounded(3).text_size(12)
+        .text_color(t.foreground).hover(s=>s.bg(t.hover)).accessibility_label("작업 문맥 확인 및 인수")
+        .on_click(()=>{ this.resumeOpen=false; this.openPicker("takeover"); }).child("작업 문맥 · 인수…"));
     return h_flex().flex_1().min_w(166).h(44).items_center().rounded(5).bg(t.surface).border_1().border_color(t.border)
       .child(primary)
       .child(Button.new("main-model-once").h(42).px(5).disabled(disabled).text_size(11.5).text_color(t.foreground)

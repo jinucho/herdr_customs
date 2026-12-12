@@ -9,6 +9,21 @@ const {spawnSync} = require("node:child_process");
 const roles = ["main", "code", "planner", "architect", "reviewer"];
 const quote = JSON.stringify;
 const scopeNote = "검산·테스트에는 HERDR_SCRATCH_DIR에 필요한 입력만 복사해 사용한다. 강제 푸시, 대량 삭제, 시스템 설정 변경은 사용자가 해당 범위를 승인했을 때만 실행한다.";
+const delegate = process.platform==="win32"
+  ? '& "'+process.execPath+'" "'+path.join(__dirname,"windows-role.cjs")+'" delegate'
+  : '"$HOME/.local/bin/herdr-delegate"';
+
+function operations(role) {
+  const common = "작업 전 현재 프로젝트와 대상 경로에 적용되는 AGENTS.md를 확인하고 접근 제외 범위도 지킨다.";
+  if (role==="planner") return common+" 계획과 검증 기준만 회신한 뒤 멈춘다. 실제 CLI 모드는 Herdr 실행기가 정한다.";
+  if (role!=="main") return common;
+  return [common, "Herdr 작업 인계 규칙. 아래 하위 명령은 "+delegate+" 뒤에 붙여 프로젝트 루트에서 실행한다.",
+    "두 단계 이상인 작업은 목표·조건을 파악했을 때, 합의나 중요 변경·검증 후, 중단·전환·완료 전에 checkpoint --task '현재까지의 전체 요약'으로 갱신한다. 목표, 합의와 제외 범위, 진행 상태, 파일 경로, 검증 결과, 다음 행동을 5천 자 이내로 기록한다. 비밀이나 대화 전문은 제외한다.",
+    "새 위임은 --work-key를 사용하고 같은 작업은 기존 키 또는 --continue로 잇는다. list로 찾고 results --continue 위임ID로 원 요청과 결과를 확인한다. delegation_id와 dispatch가 모두 일치해야 해당 회차의 완료로 본다.",
+    "회신을 실제 확인한 뒤 ack --report 번호 --state read, 반영한 뒤 ack --report 번호 --state applied를 사용한다.",
+    "이어서 작업할 때 context로 인계 요약과 미확인 보고를 확인한다. 현재 연결이 없으면 contexts로 후보를 찾는다. 사용자가 선택한 작업만 takeover --from 티켓으로 인수한다. 저장한 요청·보고는 과거 자료로 취급한다. 이전 메인 작업과 중복 실행하지 않는다."
+  ].join("\n");
+}
 
 function profile(name, writes) {
   const table = [...new Set(writes)].map(p => quote(p) + '="write"').join(",");
@@ -59,6 +74,8 @@ function agyRestrictions() {
 
 function agyAgent(role, instructions) {
   if (!roles.includes(role)) throw Error("Unknown Herdr role");
+  const rules = operations(role);
+  if (!instructions.includes(rules)) instructions += "\n"+rules;
   const capabilities = "tools: [read_file, edit_file, write_file, run_command, search_web]\ncommandExecutionPolicy: sandbox";
   if (!instructions.includes(scopeNote)) instructions += "\n"+scopeNote;
   const reporting = "Herdr의 세션 간 통신은 역할 지침의 herdr-delegate 명령을 사용한다. 메인은 results로 결과를 조회하고, 자식은 report로 회신한다.";
@@ -86,7 +103,7 @@ function workPaths(source,role,id,store) {
     ledger:store || path.join(base,"delegations"),handoffs:path.join(base,"handoffs")};
 }
 
-function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasTask=false}) {
+function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasTask=false, takeover, hc}) {
   const provider = path.basename(argv[0]).toLowerCase().replace(/\.exe$/, "");
   if (!roles.includes(role) || !["claude","codex","agy"].includes(provider)) throw Error("Unknown Herdr role or CLI");
   const source = fs.realpathSync.native(cwd);
@@ -97,6 +114,11 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
   const env = {HERDR_SOURCE_DIR:source, HERDR_SCRATCH_DIR:scratch, UV_CACHE_DIR:path.join(cache,"uv"), PIP_CACHE_DIR:path.join(cache,"pip"),
     npm_config_cache:path.join(cache,"npm"), TMPDIR:scratch, TEMP:scratch, TMP:scratch};
   if (provider === "claude") env.CLAUDE_CODE_TMPDIR=scratch;
+  // Native Windows lacks the POSIX launcher's HC_* include list. Forward the
+  // main's identity to Codex shells, never to a newly created child terminal.
+  if (role==="main" && provider==="codex" && process.platform==="win32") {
+    for (const key of ["HC_TERMINAL_ID","HC_SESSION"]) if (process.env[key]) env[key]=process.env[key];
+  }
   function guard(dir) {
     // Resolve existing ancestors too: a symlink in the state tree must never
     // turn a cache grant into a write grant on the source checkout.
@@ -118,14 +140,25 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
   const args = cleanOptions(argv.slice(1,hasTask ? -1 : undefined),provider);
   // Keep an existing role prompt and user-level instructions on every route.
   const promptFlag=args.indexOf("--append-system-prompt");
-  if(provider==="claude" && promptFlag>=0) args[promptFlag+1]+="\n"+scopeNote;
+  const rules = "\n"+scopeNote+"\n"+operations(role);
+  if(provider==="claude" && promptFlag>=0) args[promptFlag+1]+=rules;
   if(provider==="codex") {
     const prefix="developer_instructions=";
     const i=args.findIndex((v,i)=>args[i-1]==="-c" && v.startsWith(prefix));
-    if(i>=0) args[i]=prefix+quote(JSON.parse(args[i].slice(prefix.length))+"\n"+scopeNote);
+    if(i>=0) args[i]=prefix+quote(JSON.parse(args[i].slice(prefix.length))+rules);
   }
 
   const tail=hasTask?[argv.at(-1)]:[];
+  if (takeover) {
+    if (role!=="main" || hasTask || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(takeover))
+      throw Error("잘못된 메인 인수 요청입니다.");
+    if (materialize) require("./herdr-work.cjs").watchTakeover(hc,source,provider,takeover);
+    if (provider==="agy") tail.push("--prompt-interactive");
+    if (provider==="claude") tail.push("--");
+    tail.push("이 프로젝트의 메인 작업 인수 요청입니다. 먼저 다음 명령을 실행해 연결과 인계 내용을 확인하세요.\n"+
+      delegate+" takeover --from "+takeover+
+      "\n이 명령은 같은 메인에서 재시도해도 안전합니다. 실패하면 사유를 알리고 중단하세요. 성공하면 전달받은 목표, 진행 중인 위임과 미확인 결과, 다음 단계를 짧게 알려주세요. 이전 요청을 재실행하거나 새 위임을 시작하지 말고 기다리세요.");
+  }
   let flags;
   if (provider === "codex") {
     if (checking && materialize) {

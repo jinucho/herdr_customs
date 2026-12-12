@@ -8,12 +8,12 @@ import shlex
 import sys
 import uuid
 
-from herdr_local import CONFIG, NODE, CLAUDE, CODEX, FRESH
+from herdr_local import CONFIG, NODE, CLAUDE, CODEX, FRESH, HC
 
 ROLES = {'main', 'code', 'planner', 'architect', 'reviewer'}
 
 
-def build_command(role, task=None, resume=None, model=None, effort=None, conversation=None):
+def build_command(role, task=None, resume=None, model=None, effort=None, conversation=None, takeover=None):
     if role not in ROLES:
         raise ValueError('Unknown role')
     root = CONFIG
@@ -34,7 +34,16 @@ def build_command(role, task=None, resume=None, model=None, effort=None, convers
     fields = dict(line.split(':', 1) for line in lines[1:end] if ':' in line)
     argv = shlex.split(fields['command'].strip())
     instructions = '\n'.join(lines[end + 1:]).strip()
-    if resume:
+    if takeover:
+        if role != 'main' or resume or task is not None or model or effort:
+            raise ValueError('작업 인수는 새 메인에서만 가능합니다.')
+        if takeover == 'agy':
+            from herdr_agy import executable
+            argv = [executable()]
+        else:
+            argv = [CLAUDE] if takeover == 'claude' else [CODEX, *FRESH]
+        instructions += '\n선택된 Herdr 작업을 인수하고 인계 상태를 확인한다.'
+    elif resume:
         if role != 'main' or task is not None or resume not in ('claude', 'codex', 'agy'):
             raise ValueError('Only a main session without an initial task can resume')
         argv = [CLAUDE] if resume == 'claude' else [CODEX, 'resume', *FRESH]
@@ -110,6 +119,8 @@ def main():
     parser.add_argument('role', choices=sorted(ROLES))
     parser.add_argument('--resume', choices=['claude', 'codex', 'agy'])
     parser.add_argument('--conversation')
+    parser.add_argument('--takeover', choices=['claude', 'codex', 'agy'])
+    parser.add_argument('--from', dest='source_ticket')
     parser.add_argument('--model')
     parser.add_argument('--effort')
     parser.add_argument('--agy-list', action='store_true')
@@ -119,13 +130,18 @@ def main():
             from herdr_agy import executable
             import subprocess
             sys.exit(subprocess.call([executable(), 'conversations', 'list', '--sort', 'age', '--limit', '0']))
-        argv = build_command(args.role, args.task, args.resume, args.model, args.effort, args.conversation)
+        if bool(args.takeover) != bool(args.source_ticket):
+            raise ValueError('인수할 작업과 공급사를 선택하세요.')
+        argv = build_command(args.role, args.task, args.resume, args.model, args.effort, args.conversation, args.takeover)
         import subprocess
-        request = dict(role=args.role, argv=argv, cwd=os.getcwd(), codex=CODEX,
-                       hasTask=args.task is not None, materialize=not args.check)
+        request = dict(role=args.role, argv=argv, cwd=os.getcwd(), codex=CODEX, hc=HC,
+                       takeover=args.source_ticket, hasTask=args.task is not None, materialize=not args.check)
         policy = Path(__file__).with_name('herdr-policy.cjs')
         launch = json.loads(subprocess.check_output([NODE, str(policy)], input=json.dumps(request), text=True))
         if args.check:
+            if args.takeover:
+                print(json.dumps({'ok': True, 'takeover': args.takeover}))
+                return
             if args.resume:
                 print(json.dumps({'ok': True, 'role': args.role, 'resume': args.resume, 'fresh_session': False}))
                 return

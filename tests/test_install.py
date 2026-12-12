@@ -17,6 +17,30 @@ import install
 
 @unittest.skipIf(os.name == "nt", "Run this test in WSL or macOS")
 class InstallTest(unittest.TestCase):
+    def test_wsl_backend_takeover(self):
+        with tempfile.TemporaryDirectory(prefix="Herdr Ubuntu ") as tmp:
+            home = Path(tmp)/"home"
+            tools = home/".local/bin"
+            tools.mkdir(parents=True)
+            for name in ("hc", "codex", "claude", "agy"):
+                cli = tools/name
+                cli.write_text("#!/bin/sh\necho --no-daemon\n")
+                cli.chmod(0o755)
+            env = {"HOME":str(home), "XDG_CONFIG_HOME":str(home/".config"),
+                   "HERDR_APP_HOME":str(home/"app"), "CODEX_HOME":str(home/".codex"),
+                   "PATH":str(tools)+os.pathsep+os.environ["PATH"]}
+            with patch.dict(os.environ,env),contextlib.redirect_stdout(io.StringIO()):
+                install.install(ROOT,False,backend=True)
+                self.assertFalse((home/"app/mods").exists())
+                self.assertTrue((tools/"herdr-context.cjs").is_file())
+                ticket = "459dbaaf-feb8-4717-b850-9d44f79b9268"
+                for provider in ("claude","codex","agy"):
+                    command = [tools/"herdr-role-session","--check","main","--takeover",provider,"--from",ticket]
+                    result = json.loads(install.subprocess.check_output(command,cwd=tmp,timeout=15))
+                    self.assertEqual(result["takeover"],provider)
+                result = install.subprocess.check_output([tools/"herdr-delegate","contexts"],cwd=tmp,timeout=15)
+                self.assertEqual(json.loads(result),[])
+
     def test_standalone_claude_quota(self):
         # Windows installs just this script, without the WSL configuration modules.
         with tempfile.TemporaryDirectory() as tmp:

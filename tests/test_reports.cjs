@@ -9,7 +9,7 @@ const {spawnSync,execFile} = require("node:child_process");
 const {test} = require("node:test");
 const work = require(path.resolve(process.env.HERDR_TEST_WORK || path.join(__dirname,"../src/bin/herdr-work.cjs")));
 
-test("native macOS Claude identity uses the versioned foreground process and launcher", {skip:process.platform!=="darwin"}, () => {
+test("native POSIX Claude identity uses the versioned foreground process and launcher", {skip:process.platform==="win32"}, () => {
   const info={foreground:{name:"2.1.339",pid:44,argv:["/Users/test/.local/bin/claude","--resume"]},status:{app:"claude-code"}};
   assert.equal(work.agentIdentity(info),"claude:44");
   for(const change of [{argv:["/usr/bin/zsh"]},{argv:["claude"]},{argv:[]},{pid:0},{name:"python"}]){
@@ -79,6 +79,12 @@ test("delegated reports survive blocked, replaced and resumed parents", async t 
   assert.throws(()=>work.run(["results","--continue",id,"--cwd",root],config));
   const reused=delegate();
   assert.equal(reused.mode,"reuse");assert.equal(reused.pending_reports.length,3);
+  assert.notEqual(first.request_id,reused.request_id);
+  assert.ok(rpc("report_status",{status:"completed",message:"ambiguous"}).isError);
+  assert.ok(rpc("report_status",{status:"completed",message:"unknown",request_id:randomUUID()}).isError);
+  assert.equal(send("report_status",{status:"completed",message:"late",request_id:first.request_id}).dispatch,1);
+  assert.equal(send("report_status",{status:"completed",message:"now",request_id:reused.request_id}).dispatch,2);
+  assert.match(fs.readFileSync(path.join(root,"sent"),"utf8"),/이전 요청의 회신/);
   const previous=server;
   alive=false;child.created_ms++;
   assert.equal(delegate().mode,"resume");
@@ -99,11 +105,126 @@ test("delegated reports survive blocked, replaced and resumed parents", async t 
   assert.equal(read().filter(r=>r.body==="first").length,1);
   parent.status={app:"claude-code"};parent.foreground={name:"python",pid:76};writeParent();
   assert.equal(send("report_status",{status:"blocked",message:"unknown process"}).delivery,"pending");
-  delegate();
+  const unverified=delegate();
   parent.foreground={name:"claude",pid:77};writeParent();
-  assert.equal(send("report_status",{status:"completed",message:"unverified at launch"}).delivery,"pending");
+  assert.equal(send("report_status",{status:"completed",message:"unverified at launch",request_id:unverified.request_id}).delivery,"pending");
   const codex=work.argsFor({provider:"codex",spec:'["codex","--sandbox","read-only"]'},true,randomUUID(),"task",server.args.slice(1));
   assert.ok(codex.includes("--sandbox") && codex.includes("read-only"));
   assert.ok(codex.some(s=>s.startsWith("mcp_servers.herdr_document.args=")));
   assert.equal(codex.at(-1),"task");
+});
+
+test("a selected main transfers only its own project work, including live and pending replies",t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"Herdr takeover "));
+  const {HC_TERMINAL_ID,HC_SESSION}=process.env;
+  t.after(()=>{
+    for (const [key,value] of Object.entries({HC_TERMINAL_ID,HC_SESSION})) {
+      if (value===undefined) delete process.env[key]; else process.env[key]=value;
+    }
+    fs.rmSync(root,{recursive:true,force:true});
+  });
+  const cwd=path.join(root,"프로젝트 A"),store=path.join(root,"state","delegations");
+  fs.mkdirSync(cwd);
+  const terminals=new Map(),sent=[];
+  const add=(address,name,pid)=>terminals.set(address,{address,state:"live",created_ms:pid,cwd,
+    foreground:{name,pid},labels:{"herdr.space":"test"}});
+  add("a","claude",1);add("b","codex",2);add("c","agy",3);
+  let launches=0;
+  const call=([command,...args])=>{
+    if(command==="get")return terminals.get(args[0]);
+    if(command==="send"){sent.push(args);return {};}
+    if(command==="ls"){
+      const [key,value]=args.at(-1).split("=");
+      return {terminals:[...terminals.values()].filter(t=>t.labels[key]===value)};
+    }
+    if(command==="run"){
+      const address="child"+ ++launches;
+      add(address,"agy",10+launches);
+      terminals.get(address).labels=Object.fromEntries(args.flatMap((v,i)=>v==="--label"?[args[i+1].split("=")]:[]));
+      return {};
+    }
+    throw Error(command);
+  };
+  const run=(who,...args)=>{
+    process.env.HC_TERMINAL_ID=who;
+    if(args[0]!=="report" && !args.includes("--cwd")) args.push("--cwd",cwd);
+    return work.run(args,{store,call,prepare:()=>["agy","HERDR_INITIAL_TASK"]});
+  };
+  process.env.HC_SESSION="test";
+  const note=run("a","checkpoint","--task","합의 사항 및 검증 기록");
+  assert.deepEqual(run("a","checkpoint","--task","합의 사항 및 검증 기록"),note);
+  assert.throws(()=>run("a","checkpoint","--task","a".repeat(5001)));
+  const task=run("a","code","--work-key","alpha","--task","작업 하나");
+  const other=run("c","code","--work-key","beta","--task","작업 둘");
+  const report=(job,body)=>run(job.child,"report","--request",job.request_id,body);
+  assert.throws(()=>report({...task,request_id:other.request_id},"wrong"));
+  assert.throws(()=>run(task.child,"takeover","--from",note.ticket));
+  terminals.get("a").state="dead";
+  const pending=report(task,"일단 보관");
+  assert.equal(pending.delivery,"pending");
+  assert.equal(run("","contexts").length,2);
+  assert.deepEqual(run("","contexts","--cwd",root),[]);
+  assert.throws(()=>run("b","takeover","--from",note.ticket,"--cwd",root));
+  process.env.HC_SESSION="other";
+  assert.deepEqual(run("","contexts"),[]);
+  assert.throws(()=>run("b","takeover","--from",note.ticket));
+  process.env.HC_SESSION="test";
+  const preview=run("b","context","--from",note.ticket);
+  assert.equal(preview.owner,"a");
+  const claim=run("b","takeover","--from",note.ticket);
+  assert.notEqual(claim.ticket,note.ticket);
+  assert.equal(claim.owner,"b");
+  assert.deepEqual(run("b","takeover","--from",note.ticket),claim);
+  assert.equal(launches,2);
+  assert.equal(sent.length,0);
+  assert.equal(claim.jobs,1);
+  assert.equal(claim.inbox[0].number,pending.number);
+  assert.match(claim.markdown,/합의 사항.*[\s\S]+작업 하나[\s\S]+일단 보관/);
+  assert.doesNotMatch(claim.markdown,/작업 둘/);
+  terminals.get("a").state="live";
+  assert.throws(()=>run("a","takeover","--from",note.ticket));
+  assert.throws(()=>run("a","code","--work-key","alpha","--task","stale"));
+  assert.throws(()=>run("c","ack","--report",String(pending.number),"--state","read"));
+  const ack=state=>run("b","ack","--report",String(pending.number),"--state",state);
+  assert.equal(ack("read").applied_at,null);
+  const applied=ack("applied");
+  assert.ok(applied.read_at && applied.applied_at);
+  assert.deepEqual(ack("read"),applied);
+  assert.equal(run("b","context").unconfirmed,0);
+  assert.equal(report(task,"새 메인으로").delivery,"submitted");
+  assert.equal(report(other,"별도 메인으로").delivery,"submitted");
+  assert.deepEqual(sent.map(pair=>pair[0]),["b","c"]);
+  const saved=run("b","results","--continue",task.delegation_id);
+  assert.equal(saved.dispatch,1);
+  assert.equal(saved.requests[0].request_id,task.request_id);
+  assert.equal(saved.reports.length,2);
+  assert.equal(run("b","code","--work-key","alpha","--task","보완").mode,"reuse");
+  assert.equal(launches,2);
+});
+
+test("v1.3 work and reports migrate once and keep their original contents",t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"Herdr migration "));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const {DatabaseSync}=require("node:sqlite");
+  const file=path.join(root,"work.sqlite3"),db=new DatabaseSync(file);
+  const ns=process.env.HC_SESSION || "default", real=fs.realpathSync.native(root);
+  const cwd=process.platform==="win32"?real.toLowerCase():real;
+  db.exec(`CREATE TABLE work(ns TEXT,id TEXT,role TEXT,cwd TEXT,work_key TEXT,title TEXT,provider TEXT,spec TEXT,
+    conversation TEXT,parent TEXT,parent_ms INTEGER,child TEXT,child_ms INTEGER,started INTEGER DEFAULT 0,updated INTEGER,
+    binding TEXT,parent_agent TEXT,dispatch INTEGER DEFAULT 0,PRIMARY KEY(ns,id),UNIQUE(ns,cwd,role,work_key));
+    CREATE TABLE reports(number INTEGER PRIMARY KEY, ns TEXT,work_id TEXT,dispatch INTEGER,kind TEXT,body TEXT,sent INTEGER,
+    UNIQUE(ns,work_id,dispatch,kind,body));`);
+  db.prepare("INSERT INTO work(ns,id,cwd,parent,parent_ms,title,updated) VALUES(?,?,?,?,?,?,?)")
+    .run(ns,"abcd1234",cwd,"old",50,"기존 요청",123);
+  db.prepare("INSERT INTO reports VALUES(?,?,?,?,?,?,?)").run(1,ns,"abcd1234",0,"completed","기존 보고",1);
+  db.close();
+  const list=()=>work.run(["contexts","--cwd",cwd],{store:root});
+  const rows=list();
+  assert.deepEqual(list(),rows);
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].preview,"기존 요청");
+  assert.equal(rows[0].unconfirmed,1);
+  const after=new DatabaseSync(file,{readOnly:true});
+  assert.equal(after.prepare("SELECT body FROM reports WHERE number=1").get().body,"기존 보고");
+  after.close();
 });

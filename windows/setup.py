@@ -54,7 +54,7 @@ def install_windows(source, distro, dry_run, apply_files, manage_layout):
         folder = source/("src" if mod=="tps-report" else "windows")/"mods"/mod
         for name in ("main.js","mod.json"):
             add(app/"mods"/mod/name,folder/name)
-    for name in ("herdr-document.cjs","herdr-work.cjs","herdr-policy.cjs","herdr-relay.cjs","herdr-tps.cjs","agy-tps.cjs"):
+    for name in ("herdr-document.cjs","herdr-context.cjs","herdr-work.cjs","herdr-policy.cjs","herdr-relay.cjs","herdr-tps.cjs","agy-tps.cjs"):
         add(app/name,source/"src/bin"/name)
     add(app/"windows-role.cjs",source/"windows/windows-role.cjs")
     add(app/"herdr-quota.py",source/"src/bin/herdr-quota")
@@ -63,10 +63,15 @@ def install_windows(source, distro, dry_run, apply_files, manage_layout):
     manage_layout(files,layout,source/"windows/layouts/role-workspace.json")
     subprocess.run(prefix+["python3",script,"--wsl-backend"]+(["--dry-run"] if dry_run else []),check=True)
     def verify():
+        adapter=str(app/"windows-role.cjs")
+        subprocess.run([node,adapter,"delegate","--help"],stdout=subprocess.DEVNULL,timeout=20,check=True)
+        for provider in ("claude","codex"):
+            subprocess.run([node,adapter,"check","main","--takeover",provider,
+                            "--from","00000000-0000-4000-8000-000000000000"],timeout=30,check=True)
         for mod in mods:
             subprocess.run([desktop,"check",str(app/"mods"/mod)],timeout=45,check=True)
         for role in ("main","code","planner","architect","reviewer"):
-            subprocess.run([node,str(app/"windows-role.cjs"),"check",role],timeout=30,check=True)
+            subprocess.run([node,adapter,"check",role],timeout=30,check=True)
     apply_files(files,dry_run,verify)
     if first and not dry_run:
         print('Herdr에서 role-workspace 레이아웃을 선택하세요.')

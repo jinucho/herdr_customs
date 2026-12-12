@@ -16,7 +16,7 @@ function findAgy() {
   return cli;
 }
 
-function prepare(role, task, resume = null, selection = null, conversation = null) {
+function prepare(role, task, resume = null, selection = null, conversation = null, takeover = null) {
   if (!roles.includes(role)) throw Error("Unknown role");
   if (resume && (role !== "main" || task || !["claude","codex","agy"].includes(resume))) throw Error("Invalid main resume request");
   const raw = fs.readFileSync(path.join(templates,role+".md"),"utf8").replace(/\r\n/g,"\n");
@@ -38,12 +38,13 @@ function prepare(role, task, resume = null, selection = null, conversation = nul
     .replaceAll('"$HOME/.local/bin/herdr-delegate"', "& "+delegateCommand)
     .replaceAll('"@BIN@/herdr-delegate"', "& "+delegateCommand)
     .replaceAll("@BIN@/herdr-delegate", "& "+delegateCommand);
-  if (resume) prompt += "\n이 대화를 Herdr 메인으로 이어간다. 새 위임은 현재 터미널에서 시작하고 이전 대화의 터미널 주소는 재사용 전에 확인한다.";
+  if (takeover) prompt += "\n선택된 Herdr 작업을 인수하고 인계 상태를 확인한다.";
+  else if (resume) prompt += "\n이 대화를 Herdr 메인으로 이어간다. 새 위임은 현재 터미널에서 시작하고 이전 대화의 터미널 주소는 재사용 전에 확인한다.";
   else if (!task) prompt += "\n역할 세션이 열렸습니다. 사용자가 작업을 입력할 때까지 기다리세요.";
   if(role==="main") prompt += "\n자식이 결과 문서 경로를 회신하면 해당 파일을 원본으로 삼는다. 검토에 필요한 부분을 읽고 그대로 채택할 때는 파일 복사로 반영한다. 전문을 다시 생성하지 않는다.";
   if(role!=="main" && task) prompt += "\n문서 자체가 산출물인 경우 herdr_document의 save_document로 최종 문서를 저장한다. 경로는 Herdr가 부모에게 전달한다. 문서 없는 완료·차단은 report_status를 사용한다. pending이면 보고는 보관됐으며 메인이 results로 회수할 수 있다.";
   let argv;
-  const provider = resume || (model.startsWith("gemini-") ? "agy" : model.startsWith("claude-") ? "claude" : model.startsWith("gpt-") ? "codex" : null);
+  const provider = takeover || resume || (model.startsWith("gemini-") ? "agy" : model.startsWith("claude-") ? "claude" : model.startsWith("gpt-") ? "codex" : null);
   if (provider === "claude") {
     const cli = "@CLAUDE@";
     argv = [cli,"--append-system-prompt",prompt];
@@ -52,23 +53,24 @@ function prepare(role, task, resume = null, selection = null, conversation = nul
       if(help.includes("--system-prompt-snapshot")) argv.push("--system-prompt-snapshot","off");
       argv.push("--resume");
     } else {
-      argv.push("--model",model,"--name","herdr-"+role,"--session-id",randomUUID());
+      if (!takeover) argv.push("--model",model);
+      argv.push("--name","herdr-"+role,"--session-id",randomUUID());
     }
   } else if (provider === "codex") {
     const cli = "@CODEX@";
     const sandbox = header.match(/ --sandbox (read-only|workspace-write)\b/)?.[1];
-    if (!resume && !sandbox) throw Error("Missing role sandbox");
-    argv = resume ? [cli,"resume","--no-daemon"] : [cli,"--no-daemon","--model",model,"--sandbox",sandbox,"--ask-for-approval","on-request"];
+    if (!resume && !takeover && !sandbox) throw Error("Missing role sandbox");
+    argv = resume ? [cli,"resume","--no-daemon"] : takeover ? [cli,"--no-daemon"] : [cli,"--no-daemon","--model",model,"--sandbox",sandbox,"--ask-for-approval","on-request"];
     argv.push("-c","developer_instructions="+JSON.stringify(prompt));
   } else if(provider==="agy"){
     const cli=findAgy();
     if(task) prompt=prompt.replace(/문서 자체가 산출물인 경우 herdr_document[^\n]+/g,"문서 산출물은 agy 아티팩트에 저장하고 실제 경로를 메인에 보고한다.");
     const name=require("./herdr-policy.cjs").agyAgent(role,prompt);
-    argv=resume ? [cli,"--conversation",conversation,"--agent",name] : [cli,"--model",model,"--agent",name];
+    argv=resume ? [cli,"--conversation",conversation,"--agent",name] : [cli,...(takeover?[]:["--model",model]),"--agent",name];
     if(!resume && header.includes("--mode plan")) argv.push("--mode","plan");
     if(task) argv.push("--prompt-interactive");
   } else throw Error("Unknown role provider");
-  if (!resume) {
+  if (!resume && !takeover) {
     const command = header.split("\n").find(line=>line.startsWith("command:")) || "";
     const effort = provider === "codex"
       ? command.match(/\bmodel_reasoning_effort=["']?([a-z]+)\b/)?.[1]
@@ -97,9 +99,10 @@ try {
     const override=args.length===5 && flag==="--model" && next==="--effort";
     const resume=flag==="--resume" && (args.length===3 && ["claude","codex"].includes(value)
       || args.length===5 && value==="agy" && next==="--conversation");
-    if (!fresh && !override && !resume) throw Error("Invalid role arguments");
-    const raw=prepare(role,null,resume?value:null,override?{model:value,effort:last}:null,resume?last:null);
-    const launch=require("./herdr-policy.cjs").launchPolicy({role,argv:raw,cwd:process.cwd(),codex:"@CODEX@",materialize:action!=="check"});
+    const takeover=role==="main" && args.length===5 && flag==="--takeover" && ["claude","codex","agy"].includes(value) && next==="--from";
+    if (!fresh && !override && !resume && !takeover) throw Error("Invalid role arguments");
+    const raw=prepare(role,null,resume?value:null,override?{model:value,effort:last}:null,resume?last:null,takeover?value:null);
+    const launch=require("./herdr-policy.cjs").launchPolicy({role,argv:raw,cwd:process.cwd(),codex:"@CODEX@",hc,takeover:takeover?last:null,materialize:action!=="check"});
     const [exe,...argv]=launch.argv;
     if(action==="check") {console.log("ok"); return;}
     const result=spawnSync(exe,argv,{stdio:"inherit",cwd:launch.cwd,env:{...process.env,...launch.env}});

@@ -52,6 +52,21 @@ test("fresh, delegated and resumed sessions resolve policy from role and host",t
   }
 });
 
+test("takeover starts a new main with only the selected ticket and no replayed turns",t=>{
+  const req={...fixture(t),role:"main",materialize:false,takeover:require("node:crypto").randomUUID()};
+  for(const provider of ["claude","codex","agy"]) {
+    const argv=provider==="claude"?[provider,"--append-system-prompt","local notes"]:
+      provider==="codex"?[provider,"-c",'developer_instructions="local notes"']:[provider];
+    const launch=launchPolicy({...req,argv});
+    assert.ok(launch.argv.at(-1).includes("takeover --from "+req.takeover));
+    assert.ok(!launch.argv.includes("resume") && !launch.argv.includes("--resume"));
+    if(provider==="agy") assert.equal(launch.argv.at(-2),"--prompt-interactive");
+    else assert.ok(launch.argv.some(v=>v.includes("local notes") && v.includes("checkpoint --task")));
+    assert.throws(()=>launchPolicy({...req,argv,role:"code"}));
+    assert.throws(()=>launchPolicy({...req,argv,takeover:"invalid"}));
+  }
+});
+
 test("real Codex sandbox permits verification and rejects a source edit",
  {skip:!process.env.HERDR_TEST_SANDBOX},t=>{
   const req=fixture(t);
@@ -92,9 +107,14 @@ test("agy host relays only Herdr requests bound to the role and project",t=>{
         const r=send(["code","--cwd",".","--task-file","task.txt"]);
         assert.equal(r.relay,false);
         assert.deepEqual(r.args.slice(-5),["code","--cwd",process.cwd(),"--task","task with spaces"]);
+        assert.equal(send(["checkpoint","--task-file","task.txt"]).args.at(-1),"task with spaces");
+        assert.equal(send(["takeover","--from","selected"]).args.at(-1),"selected");
+        assert.equal(send(["ack","--report","7","--state","read"]).args.at(-1),"read");
+        assert.throws(()=>send(["contexts","--cwd",".."]),/프로젝트/);
         assert.throws(()=>send(["code","--cwd","..","--task","x"]),/프로젝트/);
       }else{
         assert.equal(send(["report","done"]).args.at(-1),"done");
+        assert.throws(()=>send(["takeover","--from","selected"]),/회신/);
         assert.throws(()=>send(["code","--task","x"]),/회신/);
       }`;
     const result=spawnSync(process.execPath,[relay,role,cwd,dir,process.execPath,"-e",provider,relay,role],
@@ -185,5 +205,11 @@ test("Windows role adapter passes the resolved command and environment to the na
     assert.equal(launch.cwd,launch.source);
     assert.ok(launch.argv.includes(expected));
     if(process.platform==="win32" && role==="planner") assert.ok(launch.argv.includes("--headless"));
+  }
+  for(const provider of ["claude","codex","agy"]) {
+    const args=["check","main","--takeover",provider,"--from",require("node:crypto").randomUUID()];
+    const r=spawnSync(process.execPath,[adapter,...args],{cwd,env,encoding:"utf8",timeout:10000});
+    assert.equal(r.status,0,r.stderr);
+    assert.equal(r.stdout.trim(),"ok");
   }
 });

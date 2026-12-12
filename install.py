@@ -77,6 +77,7 @@ def install(source, dry_run, backend=False):
 
     add(bin_dir / "herdr-policy.cjs", (source / "src/bin/herdr-policy.cjs").read_text(encoding="utf8"))
     add(bin_dir / "herdr-relay.cjs", (source / "src/bin/herdr-relay.cjs").read_text(encoding="utf8"))
+    add(bin_dir / "herdr-context.cjs", (source / "src/bin/herdr-context.cjs").read_text(encoding="utf8"))
     add(bin_dir / "herdr-work.cjs", (source / "src/bin/herdr-work.cjs").read_text(encoding="utf8"))
     add(bin_dir / "herdr_agy.py", (source / "src/bin/herdr_agy.py").read_text(encoding="utf8"))
     add(bin_dir / "herdr_effort.py", (source / "src/bin/herdr_effort.py").read_text(encoding="utf8"))
@@ -116,10 +117,13 @@ def install(source, dry_run, backend=False):
         manage_layout(files, layout, source / "src/layouts/role-workspace.json")
 
     def verify():
+        subprocess.run([bin_dir/"herdr-delegate","--help"],stdout=subprocess.DEVNULL,check=True,timeout=20)
         for role in ROLES:
             subprocess.run([bin_dir / "herdr-role-session", "--check", role], check=True, timeout=30)
         for provider in ("claude", "codex"):
             subprocess.run([bin_dir/"herdr-role-session","--check","main","--resume",provider],check=True,timeout=30)
+            subprocess.run([bin_dir/"herdr-role-session","--check","main","--takeover",provider,
+                            "--from","00000000-0000-4000-8000-000000000000"],check=True,timeout=30)
         for role in ROLES[1:]:
             subprocess.run([bin_dir/"herdr-delegate","--build-role-spec",role],stdout=subprocess.DEVNULL,check=True,timeout=30)
         for mod in (() if backend else MODS):
