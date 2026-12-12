@@ -68,7 +68,12 @@ for($i=0;$proc -and $i -lt 5;$i++){
   if($proc.Name -eq 'node.exe'){
     if($proc.CommandLine -notmatch '(herdr-relay\.cjs"?\s|herdr-policy\.cjs"?\s+"?--env\b|windows-role\.cjs"?\s+"?open\b|herdr-work\.cjs"?\s+"?--private-codex\b)'){break}
   } elseif($proc.Name -notin @('cmd.exe','pwsh.exe','powershell.exe')){break}
-  $children=@($procs | Where-Object { $_.ParentProcessId -eq $proc.ProcessId -and $_.Name -notin @('conhost.exe','OpenConsole.exe') })
+  # A relay handling a request has a second child beside the interactive CLI.
+  # Ignore only that short-lived RPC adapter. Other ambiguous trees still fail.
+  $children=@($procs | Where-Object {
+    $_.ParentProcessId -eq $proc.ProcessId -and $_.Name -notin @('conhost.exe','OpenConsole.exe') -and
+    -not ($_.Name -eq 'node.exe' -and $_.CommandLine -match '\\windows-role\.cjs"?\s+"?delegate"?\s+"?--relay-stdin"?\s*$')
+  })
   if($children.Count -ne 1){break}
   $proc=$children[0]
 }`;
