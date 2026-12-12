@@ -4,7 +4,8 @@ const {test}=require("node:test");
 const path=require("node:path");
 const fs=require('node:fs'), vm=require('node:vm'), assert=require("node:assert/strict");
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-async function run(host,provider){
+async function run(host,provider,native=false){
+ const id=native?require("node:crypto").randomUUID():null;
  const windows=host==="windows",wsl=host==="wsl",desktop=host==="mac"?"macos":"windows";
  const folder=windows?"C:\\Users\\Tester\\한글 폴더":"/home/test/한글 폴더";
  const ticket=require("node:crypto").randomUUID();
@@ -19,7 +20,7 @@ async function run(host,provider){
      logs.push({exe,args,opts});
      let val={};
      if(args[0]==="get")val={state:"live",cwd:folder};
-     if(args.includes("contexts"))val=[{ticket,preview:"test",owner:"t99",updated:Date.now(),jobs:0,unconfirmed:0}];
+     if(args.includes("continuations"))val={rows:[{ticket,preview:"test",owner:"t99",updated:Date.now(),jobs:0,unconfirmed:0,native,conversation:id}]};
      if(args[1]?.startsWith("role-launcher.pick--"))cmd(args[1].slice("role-launcher.".length));
      if(args[1]==="tab.new"){target=JSON.parse(args[2]);val={terminal:"tx"};}
      return {code:0,stdout:JSON.stringify(val),stderr:""};
@@ -33,15 +34,16 @@ async function run(host,provider){
  assert.equal(dialog.folder,folder);assert.equal(dialog.windows,windows);
  const picker=new (load("role-model-settings"))();picker.dialog=dialog;picker.loadContexts(ctx);await tick();
  assert.equal(picker.contexts[0].ticket,ticket);
- const lookup=logs.find(r=>r.args.includes("contexts"));
+ const lookup=logs.find(r=>r.args.includes("continuations"));
  assert.equal(lookup.opts.on,wsl?"wsl":undefined);
  assert.equal(lookup.exe,windows?"@NODE@":"@BIN@/herdr-delegate");
  assert.equal(lookup.args.at(-1),folder);
- picker.submitPick(ticket,provider,ctx);await tick();
+ picker.submitPick(ticket,provider,ctx,id);await tick();
  assert.ok(target,launcher.message);
  assert.equal(target.folder,folder);
  assert.equal(target.space,"s2");
- assert.deepEqual(target.argv.slice(-5),["main","--takeover",provider,"--from",ticket]);
+ if(native)assert.deepEqual(target.argv.slice(-7),["main","--resume",provider,"--conversation",id,"--from",ticket]);
+ else assert.deepEqual(target.argv.slice(-5),["main","--takeover",provider,"--from",ticket]);
  assert.equal(target.argv[0],windows?"@NODE@":"@BIN@/herdr-role-session");
  assert.equal(target.argv.includes("open"),windows);
  const preflight=logs.find(r=>r.args.includes("--check")||r.args.includes("check"));
@@ -49,5 +51,6 @@ async function run(host,provider){
  assert.equal(preflight.opts.cwd,folder);
 }
 for (const host of ["mac","windows","wsl"]) for (const provider of ["claude","codex","agy"]) {
+  test(host+" resumes the selected thread in "+provider,()=>run(host,provider,true));
   test(host+" opens the selected context in "+provider,()=>run(host,provider));
 }

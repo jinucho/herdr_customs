@@ -1,11 +1,11 @@
 import { View, div } from "gpui-kit";
-import { Button, h_flex, v_flex } from "gpui-base";
+import { Button, Select, Popup, h_flex, v_flex } from "gpui-base";
 import { shared, theme, props, closeOverlay, window as appWindow } from "herdr";
 
 const providers = ["Codex", "Claude Code", "agy"];
 const pageSize = 10;
 const formulaTooltip = "TPS = 출력 토큰 ÷ 소요 시간 (도구 실행·대기 포함)\nClaude 서브는 완료된 실행 하나를 한 건으로 세며, 첫 대화 기록부터 마지막 기록까지 측정합니다.\n최근 7일 평균은 총 출력 토큰 ÷ 각 실행의 소요 시간 합계입니다.";
-const collectionTooltip = "1분마다 자동 갱신 · 환경당 CLI별 최근 100턴까지 표시";
+const collectionTooltip = "1분마다 자동 갱신 · 환경당 선택한 CLI 또는 모델의 최근 100턴 표시";
 
 const rate = (tokens, ms) => (ms > 0 ? (tokens * 1000 / ms).toFixed(1) : "—");
 const count = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -34,15 +34,15 @@ function numeric(text, width, color, size = 12, bold = false) {
     .when(bold, el => el.font_semibold()).child(text);
 }
 
-function summaryItem(provider, states, t) {
-  const data = states.flatMap(s => s.totals || []).filter(r => r.provider === provider);
+function summaryItem(provider, states, t, model=null) {
+  const data = states.flatMap(s => s.totals || []).filter(r => r.provider === provider && (!model || r.model===model));
   const sum = k => data.reduce((a, r) => a + r[k], 0);
   const n = sum("n");
   const tokens = sum("tokens");
   const ms = sum("ms");
   return v_flex().flex_1().min_w(0).gap(3)
     .child(h_flex().items_baseline().gap(8)
-      .child(label(provider, 12, t.foreground).font_medium())
+      .child(label(provider, 12, model?t.accent:t.foreground).font_medium())
       .child(h_flex().items_baseline().gap(4)
         .child(label(n && ms > 0 ? rate(tokens, ms) : "—", 16, t.foreground).font_semibold())
         .child(label("tok/s", 11, t.muted))))
@@ -97,16 +97,67 @@ function emptyState(states, provider, totalCount, t) {
 }
 
 export default class TpsReport extends View {
-  init() {
+  init(_props,cx) {
     this.provider = "전체";
+    this.models={};
+    this.open=false;
+    this.trigger=cx.focus_handle();
+    this.options=cx.focus_handle();
     this.page = 0;
+  }
+
+  modelPicker(models,selected,t) {
+    const all=this.provider==="전체",values=[null,...models];
+    const setOpen=(open,cx)=>{
+      this.open=open;
+      this.highlight=Math.max(0,values.indexOf(selected));
+      (open?this.options:this.trigger).focus();
+      cx.notify();
+    };
+    const choose=(value,cx)=>{
+      this.models[this.provider]=value;
+      this.page=0;
+      setOpen(false,cx);
+    };
+    const trigger=Button.new("tps-model").track_focus(this.trigger).tab_index(0)
+      .w_full().h(26).px(8).rounded(5).border_1().border_color(selected?t.accent:t.border)
+      .disabled(all || !models.length).bg(t.surface).hover(s=>s.bg(t.hover))
+      .tooltip(all?"CLI를 선택하면 모델을 필터링할 수 있습니다.":selected || "전체 모델")
+      .on_click((_e,cx)=>setOpen(!this.open,cx))
+      .child(h_flex().w_full().items_center().gap(5)
+        .child(label(selected?modelName(selected):"전체 모델",11.5,all?t.dim:t.foreground).flex_1().min_w(0).truncate())
+        .child(label("▾",11,t.muted)));
+    const list=v_flex().id("tps-model-options").role("list_box").track_focus(this.options)
+      .w(224).max_h(210).overflow_y_scroll().p(4).bg(t.popover).rounded(6)
+      .on_key_down((e,cx)=>{
+        if(e.key==="down")this.highlight=Math.min(values.length-1,this.highlight+1);
+        else if(e.key==="up")this.highlight=Math.max(0,this.highlight-1);
+        else if(e.key==="enter")choose(values[this.highlight],cx);
+        else if(e.key==="escape")setOpen(false,cx);
+        else return;
+        cx.stop_propagation();cx.notify();
+      })
+      .children(values.map((v,i)=>h_flex().id("tps-model-"+i).role("list_box_option")
+        .aria_selected(v===selected).flex_none().h(29).px(7).gap(6).rounded(4).items_center().cursor_pointer()
+        .when(i===this.highlight,el=>el.bg(t.selected)).hover(s=>s.bg(t.hover))
+        .tooltip(v || "전체 모델").on_click((_e,cx)=>choose(v,cx))
+        .child(label(v===selected?"✓":"",12,t.accent).w(12))
+        .child(label(v?modelName(v):"전체 모델",12,t.foreground).truncate())));
+    return Select.new("tps-model-select").w(168).flex_none().open(this.open).disabled(all || !models.length)
+      .accessibility_label("모델 필터").track_focus(this.trigger).content_focus_handle(this.options)
+      .on_open_change(setOpen).on_confirm((_e,cx)=>choose(values[this.highlight],cx))
+      .child(Popup.new("tps-model-popup",trigger).anchor("bottom_left").when(this.open,el=>el.content(list)));
   }
 
   render() {
     const t = theme();
     const hosts = appWindow()?.platform === "macos" ? ["Mac"] : ["Windows", "WSL"];
     const states = hosts.map(host => ({ host, ...(shared("herdr.turn-tps." + host) || {}) }));
-    const allRows = states.flatMap(s => (s.rows || []).map(r => ({ ...r, host: s.host })));
+    const models=[...new Set(states.flatMap(s=>s.totals || []).filter(r=>r.provider===this.provider && r.model)
+      .map(r=>r.model))].sort();
+    const model=models.includes(this.models[this.provider])?this.models[this.provider]:null;
+    const allRows = states.flatMap(s => (s.rows || []).filter(r=>model && r.provider===this.provider
+      ?r.model===model:!r.position || r.position<=100).map(r => ({ ...r, host: s.host })));
     const rows = (this.provider === "전체" ? allRows : allRows.filter(r => r.provider === this.provider))
       .sort((a, b) => b.ended - a.ended);
     const pages = Math.max(1, Math.ceil(rows.length / pageSize));
@@ -133,13 +184,10 @@ export default class TpsReport extends View {
         .child(v_flex().w(84).flex_none().gap(2).tooltip(formulaTooltip)
           .child(label("최근 7일", 12, t.foreground).font_medium())
           .child(label("가중 평균", 11, t.muted)))
-        .child(summaryItem("Codex", states, t))
-        .child(summaryItem("Claude Code", states, t))
-        .child(summaryItem("agy", states, t)))
+        .children(providers.map(p=>summaryItem(p,states,t,p===this.provider?model:null))))
       .child(div().h(10))
       .child(h_flex().h(30).items_center().justify_between()
         .child(h_flex().items_center().gap(8)
-          .child(label("CLI 필터", 11.5, t.muted))
           .child(h_flex().px(3).py(3).rounded(6).bg(t.surface).gap(2)
             .children(["전체", ...providers].map(p => {
               const active = this.provider === p;
@@ -149,9 +197,10 @@ export default class TpsReport extends View {
                 .when(active, b => b.bg(t.selected))
                 .hover(s => s.bg(t.hover))
                 .accessibility_label(p + " 필터")
-                .on_click((_e, cx) => { this.provider = p; this.page = 0; cx.notify(); })
+                .on_click((_e, cx) => { this.provider = p; this.page = 0; this.open=false; cx.notify(); })
                 .child(title);
-            }))))
+            })))
+          .child(this.modelPicker(models,model,t)))
         .child(label(rangeText, 11.5, t.muted)))
       .child(div().h(6))
       .child(h_flex().h(26).px(8).gap(8).items_center().border_b(1).border_color(t.border)

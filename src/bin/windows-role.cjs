@@ -30,7 +30,7 @@ function prepare(role, task, resume = null, selection = null, conversation = nul
     if (!command.startsWith("command:") || command.includes("\n")) throw Error("임시 모델 설정을 읽을 수 없습니다.");
     header=header.split("\n").map(line=>line.startsWith("command:")?command:line).join("\n");
   }
-  if (resume==="agy" && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(conversation || "")) throw Error("이어갈 agy 대화를 선택하세요.");
+  if ((resume==="agy" || conversation) && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(conversation || "")) throw Error("이어갈 대화를 선택하세요.");
   const model = header.match(/^command:.*? --model ([a-z0-9.-]+)(?: |$)/m)?.[1];
   if (!model) throw Error("Missing role model");
   let prompt = raw.slice(split+5).trim()
@@ -52,6 +52,7 @@ function prepare(role, task, resume = null, selection = null, conversation = nul
       const help = execFileSync(cli,["--help"],{encoding:"utf8",windowsHide:true,timeout:15000});
       if(help.includes("--system-prompt-snapshot")) argv.push("--system-prompt-snapshot","off");
       argv.push("--resume");
+      if(conversation)argv.push(conversation);
     } else {
       if (!takeover) argv.push("--model",model);
       argv.push("--name","herdr-"+role,"--session-id",randomUUID());
@@ -62,6 +63,7 @@ function prepare(role, task, resume = null, selection = null, conversation = nul
     if (!resume && !takeover && !sandbox) throw Error("Missing role sandbox");
     argv = resume ? [cli,"resume","--no-daemon"] : takeover ? [cli,"--no-daemon"] : [cli,"--no-daemon","--model",model,"--sandbox",sandbox,"--ask-for-approval","on-request"];
     argv.push("-c","developer_instructions="+JSON.stringify(prompt));
+    if(resume && conversation)argv.push(conversation);
   } else if(provider==="agy"){
     const cli=findAgy();
     if(task) prompt=prompt.replace(/문서 자체가 산출물인 경우 herdr_document[^\n]+/g,"문서 산출물은 agy 아티팩트에 저장하고 실제 경로를 메인에 보고한다.");
@@ -94,15 +96,17 @@ function delegate(args) {
 try {
   const [action,...args]=process.argv.slice(2);
   if(action==="open" || action==="check") {
-    const [role,flag,value,next,last] = args;
+    const [role,flag,value,next,last,from,ticket] = args;
     const fresh=args.length===1;
     const override=args.length===5 && flag==="--model" && next==="--effort";
-    const resume=flag==="--resume" && (args.length===3 && ["claude","codex"].includes(value)
-      || args.length===5 && value==="agy" && next==="--conversation");
+    const exact=flag==="--resume" && next==="--conversation" &&
+      (args.length===5 || args.length===7 && from==="--from" && Boolean(ticket));
+    const resume=exact || flag==="--resume" && args.length===3 && ["claude","codex"].includes(value);
     const takeover=role==="main" && args.length===5 && flag==="--takeover" && ["claude","codex","agy"].includes(value) && next==="--from";
     if (!fresh && !override && !resume && !takeover) throw Error("Invalid role arguments");
     const raw=prepare(role,null,resume?value:null,override?{model:value,effort:last}:null,resume?last:null,takeover?value:null);
-    const launch=require("./herdr-policy.cjs").launchPolicy({role,argv:raw,cwd:process.cwd(),codex:"@CODEX@",hc,takeover:takeover?last:null,materialize:action!=="check"});
+    const launch=require("./herdr-policy.cjs").launchPolicy({role,argv:raw,cwd:process.cwd(),codex:"@CODEX@",hc,
+      takeover:takeover?last:ticket,nativeId:exact && ticket?last:null,materialize:action!=="check"});
     const [exe,...argv]=launch.argv;
     if(action==="check") {console.log("ok"); return;}
     const result=spawnSync(exe,argv,{stdio:"inherit",cwd:launch.cwd,env:{...process.env,...launch.env}});

@@ -77,12 +77,12 @@ export default class ModelSettings extends View {
     });
   }
 
-  submitPick(value,effort,cx) {
+  submitPick(value,effort,cx,conversation=null) {
     if(this.saving || !this.dialog.ticket) return;
     this.saving=true; this.error=""; cx.notify();
     cx.spawn(async cx=>{
       try {
-        const command=["pick",this.dialog.ticket,value.replace(/\./g,"_"),...(effort?[effort]:[])].join("--");
+        const command=["pick",this.dialog.ticket,value.replace(/\./g,"_"),...(effort?[effort]:[]),...(conversation?[conversation]:[])].join("--");
         const r=await exec(APP,["do","role-launcher."+command],{timeout:10000});
         if(r.code!==0 || JSON.parse(r.stdout).error) throw Error("실행 요청을 전달하지 못했습니다. 창을 다시 열어주세요.");
         closeOverlay(props().overlay);
@@ -97,10 +97,12 @@ export default class ModelSettings extends View {
       try {
         const folder=this.dialog.folder;
         const result=this.dialog.windows
-          ? await exec("@NODE@",["@APP_HOME@\\windows-role.cjs","delegate","contexts","--cwd",folder],{timeout:20000})
-          : await exec("@BIN@/herdr-delegate",["contexts","--cwd",folder],{on:"wsl",timeout:20000});
+          ? await exec("@NODE@",["@APP_HOME@\\windows-role.cjs","delegate","continuations","--cwd",folder],{timeout:20000})
+          : await exec("@BIN@/herdr-delegate",["continuations","--cwd",folder],{on:"wsl",timeout:20000});
         if(result.code!==0) throw Error(result.stderr.trim() || "작업 목록을 읽지 못했습니다.");
-        this.contexts=JSON.parse(result.stdout);
+        const data=JSON.parse(result.stdout);
+        this.contexts=data.rows;
+        if(data.unavailable?.length)this.error="일부 기록을 읽지 못했습니다 · "+data.unavailable.join(", ");
         if(this.contexts.length===1) this.selectedTicket=this.contexts[0].ticket;
       } catch(e) { this.error=String(e.message || e); }
       finally { this.loading=false; cx.notify(); }

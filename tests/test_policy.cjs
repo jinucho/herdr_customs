@@ -208,7 +208,7 @@ test("Windows role adapter passes the resolved command and environment to the na
   fs.mkdirSync(path.join(home,".local","bin"),{recursive:true});
   const claude=path.join(bin,"claude.exe"),codex=path.join(bin,"codex.exe");
   for(const file of [claude,codex,path.join(home,".local","bin","agy.exe")]) fs.writeFileSync(file,"");
-  for(const module of ["herdr-policy.cjs","herdr-relay.cjs","herdr-autosave.cjs","herdr-activity.cjs","herdr-work.cjs","herdr-context.cjs"])
+  for(const module of ["herdr-policy.cjs","herdr-relay.cjs","herdr-autosave.cjs","herdr-activity.cjs","herdr-work.cjs","herdr-context.cjs","herdr-history.cjs"])
     fs.copyFileSync(path.join(__dirname,"../src/bin",module),path.join(bin,module));
   const adapter=path.join(bin,"windows-role.cjs"), stub=path.join(bin,"capture.cjs");
   const values={TEMPLATES:bin,CLAUDE:claude,CODEX:codex};
@@ -240,6 +240,8 @@ test("Windows role adapter passes the resolved command and environment to the na
     ["main","gpt-test",[],"--approve-for-me"],["main","gpt-test",["--resume","codex"],"resume"],
     ["main","claude-test",[],"--session-id"],["main","claude-test",["--resume","claude"],"--resume"],
     ["main","gemini-test",[],"--agent"],["main","gemini-test",["--resume","agy","--conversation",conversation],conversation],
+    ["main","gpt-test",["--resume","codex","--conversation",conversation],conversation],
+    ["main","claude-test",["--resume","claude","--conversation",conversation],conversation],
     ["planner","claude-test",[],"herdr-host"],["reviewer","gemini-test",[],"accept-edits"]
   ]){
     fs.writeFileSync(path.join(bin,role+".md"),"---\ncommand: cli --model "+model+" --sandbox read-only\n---\nrole notes");
@@ -269,5 +271,9 @@ test("Windows role adapter passes the resolved command and environment to the na
     const r=spawnSync(process.execPath,[adapter,...args],{cwd,env,encoding:"utf8",timeout:10000});
     assert.equal(r.status,0,r.stderr);
     assert.equal(r.stdout.trim(),"ok");
+    const resume=spawnSync(process.execPath,["-r",stub,adapter,"check","main","--resume",provider,
+      "--conversation",conversation,"--from",args.at(-1)],{cwd,env,encoding:"utf8",timeout:10000});
+    assert.equal(resume.status,0,resume.stderr);
+    assert.equal(resume.stdout.trim(),"ok");
   }
 });

@@ -20,8 +20,10 @@ def build_command(role, task=None, resume=None, model=None, effort=None, convers
     path = root / 'herdr-core' / 'templates' / f'{role}.md'
     if (model or effort) and (role != 'main' or resume or task is not None or not model):
         raise ValueError('임시 모델은 새 메인 세션에서 선택하세요.')
-    if (resume == 'agy') != bool(conversation):
-        raise ValueError('이어갈 agy 대화를 선택하세요.')
+    if (resume == 'agy' and not conversation) or (conversation and not resume):
+        raise ValueError('이어갈 대화를 선택하세요.')
+    if conversation:
+        conversation = str(uuid.UUID(conversation))
     text = path.read_text(encoding='utf-8')
     if model:
         import runpy
@@ -81,6 +83,8 @@ def build_command(role, task=None, resume=None, model=None, effort=None, convers
             if '--system-prompt-snapshot' in help_text:
                 argv += ['--system-prompt-snapshot', 'off']
             argv.append('--resume')
+            if conversation:
+                argv.append(conversation)
         else:
             argv += ['--session-id', str(uuid.uuid4())]
     elif provider == 'agy':
@@ -107,6 +111,8 @@ def build_command(role, task=None, resume=None, model=None, effort=None, convers
                  '-c', 'shell_environment_policy.include_only=' + json.dumps(kept)]
     else:
         raise ValueError('Role command must use Claude Code or Codex')
+    if resume == 'codex' and conversation:
+        argv.append(conversation)
     if task is not None:
         argv.append(task)
     return argv
@@ -130,12 +136,13 @@ def main():
             from herdr_agy import executable
             import subprocess
             sys.exit(subprocess.call([executable(), 'conversations', 'list', '--sort', 'age', '--limit', '0']))
-        if bool(args.takeover) != bool(args.source_ticket):
+        if args.takeover and not args.source_ticket or args.source_ticket and not (args.takeover or args.resume and args.conversation):
             raise ValueError('인수할 작업과 공급사를 선택하세요.')
         argv = build_command(args.role, args.task, args.resume, args.model, args.effort, args.conversation, args.takeover)
         import subprocess
         request = dict(role=args.role, argv=argv, cwd=os.getcwd(), codex=CODEX, hc=HC,
-                       takeover=args.source_ticket, hasTask=args.task is not None, materialize=not args.check)
+                       takeover=args.source_ticket, nativeId=args.conversation if args.source_ticket else None,
+                       hasTask=args.task is not None, materialize=not args.check)
         policy = Path(__file__).with_name('herdr-policy.cjs')
         launch = json.loads(subprocess.check_output([NODE, str(policy)], input=json.dumps(request), text=True))
         if args.check:

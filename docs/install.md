@@ -36,7 +36,7 @@ cd herdr_customs
 ```sh
 git status --short
 git fetch origin --tags
-git switch --detach v1.6.1
+git switch --detach v1.7.0
 ```
 
 <details>
@@ -76,7 +76,7 @@ py -3 install.py --dry-run
 
 1. Herdr에서 `role-workspace` 레이아웃을 선택합니다. 상단에 **메인**과 역할 메뉴가 보이는지 확인하세요.
 2. 프로젝트 폴더에서 **메인**을 열고, 선택한 폴더와 모델이 맞는지 확인합니다. Windows에서는 네이티브 공간과 WSL 공간을 구분하세요.
-3. [사용 안내](usage.md)에서 새 세션, 위임, 대화 이어가기 중 필요한 동작을 선택합니다. 이미 열린 세션은 시작 당시 실행기와 권한을 유지합니다.
+3. [사용 안내](usage.md)에서 새 세션, 위임, 메인 작업 이어가기 중 필요한 동작을 선택합니다. 이미 열린 세션은 시작 당시 실행기와 권한을 유지합니다.
 
 ## 업데이트가 보존하는 내용
 

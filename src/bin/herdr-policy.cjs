@@ -103,7 +103,7 @@ function workPaths(source,role,id,store) {
     ledger:store || path.join(base,"delegations"),handoffs:path.join(base,"handoffs")};
 }
 
-function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasTask=false, takeover, hc}) {
+function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasTask=false, takeover, nativeId, hc}) {
   const provider = path.basename(argv[0]).toLowerCase().replace(/\.exe$/, "");
   if (!roles.includes(role) || !["claude","codex","agy"].includes(provider)) throw Error("Unknown Herdr role or CLI");
   const source = fs.realpathSync.native(cwd);
@@ -150,7 +150,7 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
   if (takeover) {
     if (role!=="main" || hasTask || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(takeover))
       throw Error("잘못된 메인 인수 요청입니다.");
-    if (materialize) require("./herdr-work.cjs").checkTakeover(hc,source,takeover);
+    if (materialize) require("./herdr-work.cjs").checkTakeover(hc,source,takeover,nativeId,provider);
     if (provider==="agy") tail.push("--prompt-interactive");
     if (provider==="claude") tail.push("--");
     tail.push("이 프로젝트의 메인 작업 인수 요청입니다. 먼저 다음 명령을 실행해 연결과 인계 내용을 확인하세요.\n"+
@@ -202,7 +202,7 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
         return ["Read","Edit"].map(tool => tool+"(/"+absolute+"/**)");
       });
       flags.push("--settings",quote({permissions:{allow:fileRules}}));
-      monitor({session:option("--session-id")});
+      monitor({session:option("--session-id") || nativeId});
       if (role === "planner" && !args.includes("ExitPlanMode")) flags.push("--disallowedTools","ExitPlanMode");
     }
     else {

@@ -61,12 +61,15 @@ export default class RoleLauncher extends View {
         if (name === "main-takeover") { this.openPicker("takeover"); continue; }
         if (name === "main-agy-history") { this.openPicker("agy-history"); continue; }
         if (name.startsWith("pick--")) {
-          const [,ticket,value,effort]=name.split("--");
+          const [,ticket,value,effort,conversation]=name.split("--");
           const request=this.pickRequest;
           if (request && ticket===request.ticket) {
             this.pickRequest=null;
             if(request.mode==="once") this.launch(ROLES[0],cx,null,request.target,["--model",value.replace(/_/g,"."),"--effort",effort]);
-            else if(request.mode==="takeover") this.launch(ROLES[0],cx,null,request.target,["--takeover",effort,"--from",value]);
+            else if(request.mode==="takeover" && value==="history") this.launch(ROLES[0],cx,effort,request.target);
+            else if(request.mode==="takeover" && conversation) this.launch(ROLES[0],cx,effort,request.target,
+              ["--conversation",conversation,"--from",value]);
+            else if(request.mode==="takeover" && effort) this.launch(ROLES[0],cx,null,request.target,["--takeover",effort,"--from",value]);
             else this.launch(ROLES[0],cx,"agy",request.target,["--conversation",value]);
           }
           continue;
@@ -85,7 +88,7 @@ export default class RoleLauncher extends View {
   openPicker(mode) {
     const target=currentTarget();
     if(target.error) { notify({title:target.error,level:"error"}); return; }
-    if(mode==="takeover" && !target.folder) { notify({title:"인수할 프로젝트에서 터미널을 선택하세요.",level:"error"}); return; }
+    if(mode==="takeover" && !target.folder) { notify({title:"이어갈 프로젝트에서 터미널을 선택하세요.",level:"error"}); return; }
     const ticket=Date.now().toString(36)+Math.random().toString(36).slice(2,8);
     this.pickRequest={ticket,target,mode};
     openOverlay({mod:"role-model-settings",kind:"dialog",width:600,height:mode==="once"?248:466,
@@ -154,8 +157,8 @@ export default class RoleLauncher extends View {
         const info = JSON.parse(source.stdout);
         if(info.state !== "live") throw new Error("선택한 터미널이 종료되었습니다. 작업할 터미널을 다시 선택하세요.");
         const folder = info.foreground?.cwd || info.cwd;
-        if(selectionArgs[0]==="--takeover" && target.folder!==folder)
-          throw Error("작업 폴더가 바뀌었습니다. 인수할 작업을 다시 선택하세요.");
+        if(selectionArgs.includes("--from") && target.folder!==folder)
+          throw Error("작업 폴더가 바뀌었습니다. 이어갈 작업을 다시 선택하세요.");
         if(typeof folder !== "string" || !folder.startsWith("/")) throw new Error("현재 작업 경로를 확인할 수 없습니다. 쉘에서 작업 폴더로 이동한 뒤 다시 시도하세요.");
         const check = await exec(LAUNCHER, ["--check", role.id, ...launchArgs], {cwd:folder, timeout:30000});
         if (check.code !== 0) throw new Error(check.stderr.trim() || "역할 템플릿을 확인할 수 없습니다.");
@@ -172,7 +175,7 @@ export default class RoleLauncher extends View {
         if (created.error || !created.terminal) throw new Error(created.error || "새 터미널 생성 결과를 확인할 수 없습니다.");
         localStorage.setItem(`count-${role.id}`, String(number));
         this.lastLaunch = Date.now();
-        this.message = resume && resume!=="agy" ? `${folder} · 기존 대화를 선택하세요.` : `${label} ${number} · ${folder}에서 새 세션을 열었습니다.`;
+        this.message = resume && !selectionArgs.length ? `${folder} · 기존 대화를 선택하세요.` : `${label} ${number} · ${folder}에서 새 세션을 열었습니다.`;
       } catch (error) {
         this.error = true;
         this.message = String(error.message || error).slice(0, 250);

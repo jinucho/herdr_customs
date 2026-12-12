@@ -40,10 +40,9 @@ test("width changes retain the five roles, resume, takeover and utilities",()=>{
     view.width=width;
     toolbar.renderToolbar(view,roles,{folder:"/test"});
     for(const {id} of roles) click((width<310 && id!=="main"?"alt-":"role-")+id);
-    for(const id of ["main-resume-claude","main-resume-codex","main-resume-agy","main-model-once",
+    for(const id of ["main-model-once",
       "main-takeover","turn-tps-open","quota-refresh","role-model-settings-open"]) click(id);
-    assert.deepEqual(events,["main","code","planner","architect","reviewer","claude","codex",
-      "agy-history","once","takeover","tps-report","refresh","models"]);
+    assert.deepEqual(events,["main","code","planner","architect","reviewer","once","takeover","tps-report","refresh","models"]);
     assert.equal(buttons.get("session-menu").anchor,"top_left");
     assert.equal(buttons.get("quota-menu").anchor,"top_right");
   }
@@ -76,4 +75,16 @@ test("takeover choices appear once and require the selected ticket",()=>{
   takeoverDialog(view,{});
   click("claim-codex");
   assert.deepEqual(events,[["b","codex"]]);
+});
+
+test("unified picker resumes only the current native source and retains the separate CLI fallback",()=>{
+  const {view,buttons,click,takeoverDialog,events}=fixture();
+  Object.assign(view,{contexts:[{ticket:"task",provider:"codex",native:true,conversation:"chosen",preview:"main",updated:100}],
+    selectedTicket:"task",dialog:{folder:"/test"},submitPick:(ticket,id,cx,source)=>events.push([ticket,id,source])});
+  takeoverDialog(view,{});
+  assert.equal(buttons.get("claim-codex").child,"Codex · 재개");
+  assert.equal(buttons.get("claim-claude").child,"Claude Code · 인수");
+  click("claim-codex");click("claim-claude");click("toggle-history");
+  takeoverDialog(view,{});click("claim-claude");
+  assert.deepEqual(events,[["task","codex","chosen"],["task","claude",null],["history","claude",null]]);
 });

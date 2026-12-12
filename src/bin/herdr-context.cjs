@@ -27,12 +27,26 @@ function migrate(db) {
       ns TEXT NOT NULL, work_id TEXT NOT NULL, dispatch INTEGER NOT NULL,
       request_id TEXT UNIQUE NOT NULL, task TEXT NOT NULL, created INTEGER NOT NULL,
       needs_id INTEGER NOT NULL, PRIMARY KEY(ns,work_id,dispatch));
+    CREATE TABLE IF NOT EXISTS main_sources(
+      context_id INTEGER NOT NULL, provider TEXT NOT NULL, conversation TEXT NOT NULL,
+      active INTEGER NOT NULL, PRIMARY KEY(context_id,provider,conversation));
+    CREATE UNIQUE INDEX IF NOT EXISTS active_main_source ON main_sources(context_id) WHERE active=1;
+    CREATE INDEX IF NOT EXISTS main_source_lookup ON main_sources(provider,conversation);
+    INSERT OR IGNORE INTO main_sources SELECT a.context_id,a.provider,a.conversation,
+      CASE WHEN c.previous_ticket IS NULL OR c.agent LIKE a.provider||':%' THEN 1 ELSE 0 END
+      FROM automatic_checkpoints a JOIN main_contexts c ON c.id=a.context_id;
   `);
+  add("main_contexts","merged_into","INTEGER");
+}
+
+function bindSource(db,id,provider,conversation) {
+  db.prepare("UPDATE main_sources SET active=0 WHERE context_id=? AND active=1").run(id);
+  db.prepare("INSERT OR REPLACE INTO main_sources VALUES(?,?,?,1)").run(id,provider,conversation);
 }
 
 function ownerContext(db,ns,cwd,self,agent,create=false) {
   const row=db.prepare(`SELECT * FROM main_contexts WHERE ns=? AND cwd=? AND owner=?
-    AND owner_ms=? AND agent IS ?`).get(ns,cwd,self.address,self.created_ms,agent);
+    AND owner_ms=? AND agent IS ? AND merged_into IS NULL`).get(ns,cwd,self.address,self.created_ms,agent);
   if (row || !create) return row;
   return db.prepare(`INSERT INTO main_contexts(ns,cwd,ticket,owner,owner_ms,agent,updated)
     VALUES(?,?,?,?,?,?,?) RETURNING *`).get(ns,cwd,randomUUID(),self.address,self.created_ms,agent,Date.now());
@@ -54,26 +68,62 @@ function adoptLegacy(db,ns,cwd) {
 }
 
 function listContexts(db,ns,cwd) {
-  return db.prepare(`SELECT c.ticket,c.owner,c.agent,c.updated,a.updated AS automatic_at,
+  const rows=db.prepare(`SELECT c.ticket,c.owner,c.agent,max(c.updated,COALESCE(a.updated,0)) AS updated,a.updated AS automatic_at,
+    s.provider,s.conversation,json_extract(a.state,'$.goal') AS goal,
+    (SELECT max(number) FROM checkpoints WHERE context_id=c.id) AS manual,
     (SELECT COUNT(*) FROM work w WHERE w.context_id=c.id) AS jobs,
     (SELECT COUNT(*) FROM reports r JOIN work w ON r.ns=w.ns AND r.work_id=w.id
       WHERE w.context_id=c.id AND r.read_at IS NULL) AS unconfirmed,
     COALESCE((SELECT substr(summary,1,240) FROM checkpoints WHERE context_id=c.id ORDER BY number DESC LIMIT 1),
       a.preview,(SELECT title FROM work WHERE context_id=c.id ORDER BY updated DESC LIMIT 1)) AS preview
-    FROM main_contexts c LEFT JOIN automatic_checkpoints a ON a.context_id=c.id WHERE c.ns=? AND c.cwd=? AND
+    FROM main_contexts c LEFT JOIN automatic_checkpoints a ON a.context_id=c.id
+    LEFT JOIN main_sources s ON s.context_id=c.id AND s.active=1
+    WHERE c.ns=? AND c.cwd=? AND c.merged_into IS NULL AND
       (a.context_id IS NOT NULL OR EXISTS(SELECT 1 FROM work WHERE context_id=c.id) OR EXISTS(SELECT 1 FROM checkpoints WHERE context_id=c.id))
-    ORDER BY c.updated DESC,c.id DESC`).all(ns,cwd);
+    ORDER BY updated DESC,c.updated DESC,c.id DESC`).all(ns,cwd);
+  // Display one row per native conversation. Merely opening the dialog must
+  // not retarget a report, move a manual note, or revoke a working ticket.
+  const groups=new Map();
+  for(const row of rows) {
+    const key=row.conversation ? row.provider+":"+row.conversation : row.ticket;
+    const current=groups.get(key);
+    if(!current){groups.set(key,row);continue;}
+    current.jobs+=row.jobs;
+    current.unconfirmed+=row.unconfirmed;
+    if(row.manual>current.manual){current.preview=row.preview;current.manual=row.manual;}
+    if(!current.goal && row.goal)current.goal=row.goal;
+    current.automatic_at=Math.max(current.automatic_at||0,row.automatic_at||0)||null;
+  }
+  return Array.from(groups.values());
 }
 
-function snapshot(db,context) {
-  const note=db.prepare("SELECT created,summary FROM checkpoints WHERE context_id=? ORDER BY number DESC LIMIT 1").get(context.id);
-  const auto=db.prepare("SELECT provider,updated,summary FROM automatic_checkpoints WHERE context_id=?").get(context.id);
+function peers(db,source) {
+  return db.prepare(`SELECT c.id FROM main_sources s JOIN main_sources peer
+    ON s.provider=peer.provider AND s.conversation=peer.conversation
+    JOIN main_contexts c ON c.id=peer.context_id WHERE s.context_id=? AND s.active=1 AND peer.active=1
+    AND c.ns=? AND c.cwd=? AND c.id!=? AND c.merged_into IS NULL`).all(source.id,source.ns,source.cwd,source.id);
+}
+
+function consolidate(db,source) {
+  for(const {id} of peers(db,source)) {
+    db.prepare("UPDATE work SET context_id=? WHERE context_id=?").run(source.id,id);
+    db.prepare("UPDATE checkpoints SET context_id=? WHERE context_id=?").run(source.id,id);
+    db.prepare("UPDATE main_contexts SET merged_into=?, ticket=? WHERE id=?").run(source.id,randomUUID(),id);
+    db.prepare("UPDATE main_sources SET active=0 WHERE context_id=?").run(id);
+  }
+}
+
+function snapshot(db,context,preview=false) {
+  // A preview includes the same records the picker shows, without claiming them.
+  const ids=JSON.stringify([context.id,...(preview?peers(db,context).map(r=>r.id):[])]);
+  const note=db.prepare("SELECT created,summary FROM checkpoints WHERE context_id IN (SELECT value FROM json_each(?)) ORDER BY number DESC LIMIT 1").get(ids);
+  const auto=db.prepare("SELECT provider,updated,summary FROM automatic_checkpoints WHERE context_id IN (SELECT value FROM json_each(?)) ORDER BY updated DESC LIMIT 1").get(ids);
   const rows=db.prepare(`SELECT w.id,w.role,w.work_key,w.child,w.provider,w.dispatch,w.title,
       substr(q.task,1,360) AS task,r.number,r.kind,substr(r.body,1,280) AS excerpt,r.sent,r.read_at,r.applied_at
     FROM work w LEFT JOIN requests q ON q.ns=w.ns AND q.work_id=w.id AND q.dispatch=w.dispatch
     LEFT JOIN reports r ON r.number=(SELECT max(number) FROM reports
       WHERE ns=w.ns AND work_id=w.id AND dispatch=w.dispatch)
-    WHERE w.context_id=? ORDER BY (r.number IS NULL OR r.read_at IS NULL) DESC,w.updated DESC`).all(context.id);
+    WHERE w.context_id IN (SELECT value FROM json_each(?)) ORDER BY (r.number IS NULL OR r.read_at IS NULL) DESC,w.updated DESC`).all(ids);
   const lines=["# 메인 작업 인계"];
   if (note) lines.push("## 직접 저장한 요약 · "+new Date(note.created).toISOString(),note.summary);
   if (auto) lines.push("## 자동 기록 · "+auto.provider+" · "+new Date(auto.updated).toISOString(),
@@ -94,7 +144,7 @@ function snapshot(db,context) {
   if (included<rows.length) lines.push("나머지 "+(rows.length-included)+"건은 list와 results로 조회하세요.");
   const unseen=db.prepare(`SELECT r.number,w.id AS delegation_id,r.dispatch,r.kind,r.sent,COUNT(*) OVER () AS total
     FROM reports r JOIN work w ON r.ns=w.ns AND r.work_id=w.id
-    WHERE w.context_id=? AND r.read_at IS NULL ORDER BY r.number DESC LIMIT 30`).all(context.id);
+    WHERE w.context_id IN (SELECT value FROM json_each(?)) AND r.read_at IS NULL ORDER BY r.number DESC LIMIT 30`).all(ids);
   return {ticket:context.ticket,owner:context.owner,updated:context.updated,checkpoint_at:note?.created,
     automatic_at:auto?.updated,automatic_provider:auto?.provider,
     markdown:lines.join("\n"),jobs:rows.length,unconfirmed:unseen[0]?.total || 0,
@@ -115,8 +165,11 @@ function contextAction(db,ns,cwd,self,agent,action,options) {
     if (self.status?.state==="blocked" || self.status?.kind==="permission")
       throw Error("새 메인의 사용자 입력 대기가 끝난 뒤 인수하세요.");
     if (own) throw Error("이미 작업 중인 메인입니다. 새 메인에서 인수하세요.");
-    const source=db.prepare("SELECT * FROM main_contexts WHERE ns=? AND cwd=? AND ticket=?").get(ns,cwd,from);
+    const source=db.prepare("SELECT * FROM main_contexts WHERE ns=? AND cwd=? AND ticket=? AND merged_into IS NULL").get(ns,cwd,from);
     if (!source) throw Error("작업이 이전되었거나 프로젝트가 다릅니다. 목록을 새로 고치세요.");
+    if(!listContexts(db,ns,cwd).some(r=>r.ticket===from))throw Error("작업 목록을 새로 고치세요.");
+    consolidate(db,source);
+    db.prepare("UPDATE main_sources SET active=0 WHERE context_id=? AND provider!=?").run(source.id,agent.split(":")[0]);
     const claimed=db.prepare(`UPDATE main_contexts SET owner=?,owner_ms=?,agent=?,previous_ticket=ticket,
       ticket=?,updated=? WHERE id=? AND ticket=? RETURNING *`)
       .get(self.address,self.created_ms,agent,randomUUID(),Date.now(),source.id,from);
@@ -126,9 +179,9 @@ function contextAction(db,ns,cwd,self,agent,action,options) {
     return snapshot(db,claimed);
   }
   if (action==="context" && from) {
-    const selected=db.prepare("SELECT * FROM main_contexts WHERE ns=? AND cwd=? AND ticket=?").get(ns,cwd,from);
+    const selected=db.prepare("SELECT * FROM main_contexts WHERE ns=? AND cwd=? AND ticket=? AND merged_into IS NULL").get(ns,cwd,from);
     if (!selected) throw Error("이 프로젝트의 작업을 선택하세요.");
-    return snapshot(db,selected);
+    return snapshot(db,selected,true);
   }
   if (!own) throw Error("연결된 작업이 없습니다. contexts로 인수할 작업을 확인하세요.");
   if (action==="context") return snapshot(db,own);
@@ -157,4 +210,4 @@ function contextAction(db,ns,cwd,self,agent,action,options) {
   throw Error("Unknown context command");
 }
 
-module.exports={migrate,ownerContext,contextAction};
+module.exports={migrate,ownerContext,contextAction,bindSource,adoptLegacy,listContexts};

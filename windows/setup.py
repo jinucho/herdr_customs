@@ -51,7 +51,7 @@ def install_windows(source, distro, dry_run, apply_files, add_desktop_ui):
         files[target] = (text.encode("utf8"),0o644)
     mods, first = add_desktop_ui(files, source, app, "windows", markers)
     for name in ("herdr-document.cjs","herdr-context.cjs","herdr-work.cjs","herdr-activity.cjs","herdr-autosave.cjs",
-                 "herdr-policy.cjs","herdr-relay.cjs","herdr-tps.cjs","agy-tps.cjs","windows-role.cjs"):
+                 "herdr-history.cjs","herdr-policy.cjs","herdr-relay.cjs","herdr-tps.cjs","agy-tps.cjs","windows-role.cjs"):
         add(app/name,source/"src/bin"/name)
     add(app/"herdr-quota.py",source/"src/bin/herdr-quota")
     subprocess.run(prefix+["python3",script,"--wsl-backend"]+(["--dry-run"] if dry_run else []),check=True)

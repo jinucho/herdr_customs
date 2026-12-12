@@ -45,6 +45,7 @@ class InstallTest(unittest.TestCase):
                 self.assertEqual((app/"mods"/source.parent.name/source.name).read_bytes(),source.read_bytes())
             self.assertIn("windows-role.cjs",(app/"mods/role-launcher/main.js").read_text())
             self.assertIn("wsl.localhost",(app/"windows-role.cjs").read_text())
+            self.assertEqual((app/"herdr-history.cjs").read_bytes(),(ROOT/"src/bin/herdr-history.cjs").read_bytes())
             for file in app.rglob("*.*js"):
                 self.assertNotRegex(file.read_text(), r"@[A-Z_]+@")
 
@@ -74,10 +75,18 @@ class InstallTest(unittest.TestCase):
                     self.assertEqual(install.split_template(template)[1], expected + "\n")
                     self.assertEqual(template.count(rules), 0 if role == "main" else 1)
                 ticket = "459dbaaf-feb8-4717-b850-9d44f79b9268"
+                conversation = "dd1683a4-3ccd-49b4-9784-75a22021be47"
                 for provider in ("claude","codex","agy"):
                     command = [tools/"herdr-role-session","--check","main","--takeover",provider,"--from",ticket]
                     result = json.loads(install.subprocess.check_output(command,cwd=tmp,timeout=15))
                     self.assertEqual(result["takeover"],provider)
+                    command = [tools/"herdr-role-session","--check","main","--resume",provider,
+                               "--conversation",conversation,"--from",ticket]
+                    result = json.loads(install.subprocess.check_output(command,cwd=tmp,timeout=15))
+                    self.assertEqual(result["resume"],provider)
+                    self.assertFalse(result["fresh_session"])
+                result = install.subprocess.check_output([tools/"herdr-delegate","continuations","--cwd",tmp],cwd=tmp,timeout=15)
+                self.assertEqual(json.loads(result)["rows"],[])
                 result = install.subprocess.check_output([tools/"herdr-delegate","contexts"],cwd=tmp,timeout=15)
                 self.assertEqual(json.loads(result),[])
                 # Run the installed host follower, including the transition to

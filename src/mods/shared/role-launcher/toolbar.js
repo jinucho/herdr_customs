@@ -4,7 +4,6 @@ import { Button, Popover, h_flex, v_flex } from "gpui-base";
 import { theme, settings, openOverlay } from "herdr";
 
 const glyphs = {main:"plus", code:"terminal", planner:"square-pen", architect:"layers", reviewer:"circle-check"};
-const providers = [["claude","Claude Code"],["codex","Codex"],["agy","agy"]];
 const icon = (name, size, color) => svg("mods/workspace-chrome/"+name+".svg").size(size).flex_none().text_color(color);
 const rule = t => div().h(1).w_full().flex_none().bg(t.border);
 
@@ -60,11 +59,7 @@ function sessionMenu(view,roles,mode,t) {
     .when(mode.fold,el=>el.children(roles.slice(1).map(role=>
       item("alt-"+role.id,role.label+" 세션 열기",cx=>view.launch(role,cx),glyphs[role.id]))).child(rule(t)))
     .child(item("main-model-once","이번만 모델 선택…",()=>view.openPicker("once"),"square-pen"))
-    .child(item("main-takeover","작업 인수…",()=>view.openPicker("takeover"),"layers"))
-    .child(rule(t))
-    .child(div().px(9).pt(5).text_size(11).text_color(t.muted).child("대화 이어가기"))
-    .children(providers.map(([id,label])=>item("main-resume-"+id,label,
-      cx=>id==="agy"?view.openPicker("agy-history"):view.launch(roles[0],cx,id))));
+    .child(item("main-takeover","메인 작업 이어가기…",()=>view.openPicker("takeover"),"layers"));
 }
 
 function roleControl(view,role,target,mode,t,disabled) {
@@ -116,7 +111,7 @@ export function renderToolbar(view,roles,target) {
   const rows=["Claude","Codex","agy"].map(name=>view.quotaInfo(name));
   const primary=roleControl(view,roles[0],target,mode,t,disabled);
   const arrow=control("main-resume-trigger",t).w(29).px(0).rounded_l(0).disabled(disabled)
-    .accessibility_label("메인 세션 옵션").tooltip("이번만 모델 선택 · 작업 인수 · 대화 이어가기")
+    .accessibility_label("메인 세션 옵션").tooltip("이번만 모델 선택 · 메인 작업 이어가기")
     .child(icon("chevron-down",14,disabled?t.dim:t.foreground));
   const quota=control("usage",t).accessibility_label("잔여 한도와 TPS 리포트")
     .tooltip("잔여 한도 · 갱신 시각 · TPS 리포트")

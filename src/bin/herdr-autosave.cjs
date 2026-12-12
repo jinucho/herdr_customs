@@ -8,7 +8,7 @@ const {DatabaseSync}=require("node:sqlite");
 const {spawn}=require("node:child_process");
 const {createHash}=require("node:crypto");
 const {openLedger,tx,directory,agentIdentity,hcClient}=require("./herdr-work.cjs");
-const {ownerContext}=require("./herdr-context.cjs");
+const {ownerContext,bindSource}=require("./herdr-context.cjs");
 const {applyEvent,digest}=require("./herdr-activity.cjs");
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const MB=1024*1024;
@@ -181,6 +181,7 @@ function save(db,spec,source,state) {
     if(spec.takeover && own?.previous_ticket!==spec.takeover)return "waiting";
     if(spec.bound && (own?.id!==spec.bound.id || own.ticket!==spec.bound.ticket))return "moved";
     if(!own)own=ownerContext(db,spec.ns,spec.cwd,spec.self,spec.agent,true);
+    bindSource(db,own.id,spec.provider,source.id);
     db.prepare("INSERT INTO automatic_checkpoints(context_id,provider,conversation,updated,preview,summary,state) "+
       "VALUES(?,?,?,?,?,?,?) ON CONFLICT(context_id) DO UPDATE SET provider=excluded.provider,"+
       "conversation=excluded.conversation,updated=excluded.updated,preview=excluded.preview,summary=excluded.summary,state=excluded.state")
@@ -222,6 +223,10 @@ function tick(db,spec,dirs,final=false) {
   if(!spec.source) {
     const source=locate(spec,dirs);
     if(!source)return "waiting";
+    if(own)tx(db,()=>{
+      const current=ownerContext(db,spec.ns,spec.cwd,spec.self,spec.agent);
+      if(current?.ticket===own.ticket)bindSource(db,own.id,spec.provider,source.id);
+    });
     spec.source=source;
     let prior=own && db.prepare("SELECT state FROM automatic_checkpoints WHERE context_id=?").get(own.id);
     // A native resume following a cross-provider takeover has only the new
@@ -306,7 +311,7 @@ function start(spec) {
   child.unref();
 }
 
-module.exports={start,follow,roots,locate,tick,isMain,followerIdentity};
+module.exports={start,follow,roots,locate,tick,isMain,followerIdentity,uuid,entries,parse,sameFolder,fileWithin,select,readPart};
 if(require.main===module && process.argv[2]==="--follow") {
   follow(JSON.parse(process.argv[3])).catch(()=>{process.exitCode=1;});
 }

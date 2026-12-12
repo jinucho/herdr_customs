@@ -65,7 +65,7 @@ function validate(role, source, args) {
     if (action!=="report" || !rest.join(" ").trim()) throw Error("이 역할은 현재 위임의 회신만 보낼 수 있습니다.");
     return;
   }
-  if (![...childRoles,"list","results","checkpoint","contexts","context","takeover","ack"].includes(action)) throw Error("Invalid main delegation action");
+  if (![...childRoles,"list","results","checkpoint","contexts","continuations","context","takeover","ack"].includes(action)) throw Error("Invalid main delegation action");
   if (rest.length%2!==0) throw Error("Invalid delegation options");
   for (let i=0; i<rest.length; i+=2) {
     if (!["--task","--continue","--cwd","--work-key","--from","--report","--state"].includes(rest[i])) throw Error("Invalid delegation option");

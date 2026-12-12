@@ -192,11 +192,20 @@ async function report() {
     }
     const since = Date.now()-WEEK;
     require("./agy-tps.cjs").collectAgy(db,home,since);
-    const recent = db.prepare("SELECT provider,ended,model,tokens,ms,id LIKE 'sub:%' AS subagent FROM turns WHERE provider=? AND ended>=? ORDER BY ended DESC LIMIT 100");
-    const rows = ["Codex","Claude Code","agy"].flatMap(provider=>recent.all(provider,since));
-    const totals = db.prepare("SELECT provider,COUNT(*) AS n,SUM(tokens) AS tokens,SUM(ms) AS ms FROM turns WHERE ended>=? GROUP BY provider").all(since);
-    return {rows,totals,backlog};
+    return {...statistics(db,since),backlog};
   } finally { db.close(); }
 }
 if (require.main === module) report().then(r=>console.log(JSON.stringify(r))).catch(e=>{console.error(e.message);process.exitCode=1;});
-module.exports = {codex,claude,consume};
+function statistics(db,since) {
+  // Limit after grouping. A less frequently used model can be absent from
+  // the last 100 turns of its CLI while still having a full week of data.
+  const rows=db.prepare(`SELECT provider,ended,model,tokens,ms,subagent,position FROM (
+    SELECT provider,ended,model,tokens,ms,id LIKE 'sub:%' AS subagent,
+      ROW_NUMBER() OVER (PARTITION BY provider ORDER BY ended DESC,id) AS position,
+      ROW_NUMBER() OVER (PARTITION BY provider,model ORDER BY ended DESC,id) AS model_position
+    FROM turns WHERE ended>=?) WHERE model_position<=100 ORDER BY ended DESC`).all(since);
+  const totals=db.prepare(`SELECT provider,model,COUNT(*) AS n,SUM(tokens) AS tokens,SUM(ms) AS ms
+    FROM turns WHERE ended>=? GROUP BY provider,model ORDER BY provider,MAX(ended) DESC`).all(since);
+  return {rows,totals};
+}
+module.exports = {codex,claude,consume,statistics};

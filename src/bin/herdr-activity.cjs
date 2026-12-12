@@ -26,6 +26,7 @@ function content(parts) {
 }
 function user(state,value) {
   if(typeof value!=="string")return;
+  value=value.replace(/^\s*<pasted_content\b[^>]*>\s*/i,"");
   // Ignore Herdr control messages and their replies, including a new main's
   // acknowledgement of a takeover. Keep the original owner's work digest.
   if(/^\s*(?:이 프로젝트의 메인 작업 인수 요청입니다\.|\[delegation_id:|메인에서 위임한 작업입니다\.|<hc\b|<task-notification|<local-command|<command-|<system-reminder|<environment_context>|# AGENTS\.md instructions)/i.test(value)){

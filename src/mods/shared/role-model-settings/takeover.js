@@ -8,9 +8,9 @@ function taskRow(view,row,t) {
   const selected=view.selectedTicket===row.ticket;
   const date=new Date(row.updated);
   const when=(date.getMonth()+1)+"/"+date.getDate()+" "+date.getHours()+":"+String(date.getMinutes()).padStart(2,"0");
-  const source=names[row.agent?.split(":")[0]] || "기존 세션";
+  const source=names[row.provider || row.agent?.split(":")[0]] || "이전 기록";
   const title=(row.preview || "위임 기록").replace(/\s+/g," ").trim();
-  const info=when+"   ·   "+source+"   ·   "+row.owner+"   ·   위임 "+row.jobs+"건"+(row.automatic_at?"   ·   자동 기록":"");
+  const info=[when,source,row.manual?"직접 저장":row.automatic_at?"자동 기록":null,row.jobs?"위임 "+row.jobs+"건":null].filter(Boolean).join("   ·   ");
   return Button.new("task-"+row.ticket).h(62).w_full().flex_none().px(12).rounded(6)
     .border_1().border_color(selected?t.accent:t.border).bg(selected?t.selected:t.surface)
     .accessibility_label(title+" · "+info+(selected?" · 선택됨":"")).tooltip(title)
@@ -28,27 +28,45 @@ function taskRow(view,row,t) {
 }
 
 export function takeoverDialog(view,t) {
-  const selected=view.contexts.find(row=>row.ticket===view.selectedTicket);
-  const disabled=!selected || view.saving || view.loading;
+  const history=!!view.historyOnly;
+  const selected=!history && view.contexts.find(row=>row.ticket===view.selectedTicket);
+  const disabled=(!history && !selected) || view.saving || view.loading;
+  const hint=history?"대화를 찾을 CLI를 고르세요.":!selected?"이어갈 작업을 먼저 선택하세요.":selected.native
+    ?"재개는 원래 대화를 열고, 인수는 새 대화에서 요약과 위임을 이어받습니다."
+    :"원래 대화를 확인할 수 없어 저장된 기록과 위임을 새 메인에 전달합니다.";
+  const choice=([id,label])=>{
+    const resume=selected?.native && selected.provider===id;
+    const title=label+(selected?(resume?" · 재개":" · 인수"):"");
+    return Button.new("claim-"+id).flex_1().h(36).rounded(6).border_1().border_color(resume?t.accent:t.border)
+      .text_color(disabled?t.dim:resume?t.accent:t.foreground).bg(resume?t.selected:t.surface).disabled(disabled)
+      .hover(s=>s.bg(t.hover)).focus(s=>s.border_color(t.accent)).text_size(13)
+      .accessibility_label(title).on_click((_event,cx)=>{
+        if(disabled)return;
+        if(history && id==="agy"){view.mode="agy-history";view.loadHistory(cx);return;}
+        view.submitPick(history?"history":selected.ticket,id,cx,resume?selected.conversation:null);
+      }).child(title);
+  };
+  const body=v_flex().min_h(0).flex_1().gap(6);
+  const panel=history ? body.items_center().justify_center()
+    .child(div().text_size(14).child("CLI에 저장된 다른 대화 열기"))
+    .child(div().text_size(12).text_color(t.muted).child("대화를 직접 찾습니다. 기존 위임은 이동하지 않습니다."))
+    : body.id("context-list").overflow_y_scroll()
+    .when(!view.contexts.length && !view.error,el=>el.items_center().justify_center().text_size(13)
+      .text_color(t.muted).child(view.loading?"메인 대화를 확인하는 중…":"저장된 작업이 없습니다. CLI 기록에서 대화를 찾아보세요."))
+    .children(view.contexts.map(row=>taskRow(view,row,t)));
   return v_flex().size_full().p(18).gap(12).bg(t.popover).text_color(t.foreground)
-    .child(h_flex().items_center().justify_between()
-      .child(div().font_semibold().text_size(16).child("메인 작업 인수"))
+    .child(h_flex().items_center().gap(6)
+      .child(div().flex_1().font_semibold().text_size(16).child("메인 작업 이어가기"))
+      .child(Button.new("toggle-history").h(26).px(9).rounded(5).text_size(12).text_color(t.muted)
+        .disabled(view.loading || view.saving).hover(s=>s.bg(t.hover))
+        .on_click((_e,cx)=>{view.historyOnly=!history;cx.notify();}).child(history?"작업 목록":"CLI 기록"))
       .child(Button.new("contexts-close").size(28).rounded(5).accessibility_label("닫기").tooltip("닫기")
         .hover(s=>s.bg(t.hover)).on_click(()=>closeOverlay(props().overlay))
         .child(svg("mods/workspace-chrome/x.svg").size(16).text_color(t.muted))))
     .child(div().text_size(12).truncate().text_color(t.muted).tooltip(view.dialog.folder).child(view.dialog.folder))
     .when(Boolean(view.error),el=>el.child(div().text_size(12).text_color(t.blocked).child(view.error)))
-    .child(v_flex().id("context-list").min_h(0).flex_1().overflow_y_scroll().gap(6)
-      .when(!view.contexts.length && !view.error,el=>el.items_center().justify_center().text_size(13)
-        .text_color(t.muted).child(view.loading?"작업을 확인하는 중…":"이 폴더에 저장된 작업이 없습니다."))
-      .children(view.contexts.map(row=>taskRow(view,row,t))))
-    .when(view.contexts.length>0,el=>el.child(v_flex().gap(10).pt(12).border_t(1).border_color(t.border)
-      .child(div().text_size(12).text_color(t.muted).child(selected
-        ?"선택한 작업의 요약과 이후 회신을 받을 메인을 고르세요.":"인수할 작업을 먼저 선택하세요."))
-      .child(h_flex().gap(8).children(Object.entries(names).map(([id,label])=>
-        Button.new("claim-"+id).flex_1().h(36).rounded(6).border_1().border_color(t.border)
-          .text_color(disabled?t.dim:t.foreground).bg(t.surface).disabled(disabled)
-          .hover(s=>s.bg(t.hover)).focus(s=>s.border_color(t.accent)).text_size(13)
-          .accessibility_label(label+"로 인수")
-          .on_click((_event,cx)=>{if(!disabled)view.submitPick(selected.ticket,id,cx);}).child(label))))));
+    .child(panel)
+    .when(history || view.contexts.length>0,el=>el.child(v_flex().gap(10).pt(12).border_t(1).border_color(t.border)
+      .child(div().text_size(12).truncate().text_color(t.muted).child(hint))
+      .child(h_flex().gap(8).children(Object.entries(names).map(choice)))));
 }

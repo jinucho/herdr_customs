@@ -327,7 +327,7 @@ function openLedger(store) {
   const db=new DatabaseSync(dbFile);
   try {
     db.exec("PRAGMA busy_timeout=15000");
-    if (db.prepare("PRAGMA user_version").get().user_version<2) tx(db,()=>{
+    if (db.prepare("PRAGMA user_version").get().user_version<3) tx(db,()=>{
       db.exec(`
       CREATE TABLE IF NOT EXISTS work(ns TEXT,id TEXT,role TEXT,cwd TEXT,work_key TEXT,title TEXT,provider TEXT,spec TEXT,
       conversation TEXT,parent TEXT,parent_ms INTEGER,child TEXT,child_ms INTEGER,started INTEGER DEFAULT 0,updated INTEGER,
@@ -340,7 +340,7 @@ function openLedger(store) {
       if(!columns.includes("parent_agent")) db.exec("ALTER TABLE work ADD COLUMN parent_agent TEXT");
       if(!columns.includes("dispatch")) db.exec("ALTER TABLE work ADD COLUMN dispatch INTEGER NOT NULL DEFAULT 0");
       migrate(db);
-      db.exec("PRAGMA user_version=2");
+      db.exec("PRAGMA user_version=3");
     });
     return db;
   } catch (error) {db.close();throw error;}
@@ -353,17 +353,23 @@ function run(args,config) {
   if(["--help","-h"].includes(action) || rest.includes("--help") && rest.length===1)
     return {new_or_followup:"ROLE --work-key KEY --task TEXT [--cwd DIR]",existing:"ROLE --continue DELEGATION_ID --task TEXT",
       discover:"list [--cwd DIR]",results:"results --continue ID [--cwd DIR]",report:"report --request UUID MESSAGE",
-      context:"contexts | context [--from TICKET] | takeover --from TICKET | checkpoint --task TEXT | ack --report N --state read|applied",role:roles};
+      context:"continuations [--cwd DIR] | contexts | context [--from TICKET] | takeover --from TICKET | checkpoint --task TEXT | ack --report N --state read|applied",role:roles};
   const relay=process.env.HERDR_ROLE_RELAY || process.env.HERDR_AGY_RELAY;
   if(relay) return require("./herdr-relay.cjs").request(relay,args);
+  const namespace=process.env.HC_SESSION || "default";
+  const store=config.store || path.join(process.platform==="win32"?path.join(process.env.LOCALAPPDATA,"Herdr"):
+    path.join(os.homedir(),".local/share/herdr"),"delegations");
+  if(action==="continuations") {
+    const cwd=directory(options(rest,["--cwd"])["--cwd"] || process.cwd());
+    const db=openLedger(store);
+    try {return require("./herdr-history.cjs").refresh(db,namespace,cwd);}
+    finally {db.close();}
+  }
   const address=process.env.HC_TERMINAL_ID;
   if(!address && action!=="contexts") throw Error("Herdr 터미널에서 실행하세요.");
   const self=action==="contexts" ? {} : hc(["get",address]);
   if(action!=="contexts" && (self.state!=="live" || !Number.isSafeInteger(self.created_ms))) throw Error("Current terminal is not live");
   const labels=self.labels || {};
-  const namespace=process.env.HC_SESSION || "default";
-  const store=config.store || path.join(process.platform==="win32"?path.join(process.env.LOCALAPPDATA,"Herdr"):
-    path.join(os.homedir(),".local/share/herdr"),"delegations");
   const dbFile=path.join(store,"work.sqlite3");
   function legacyDeliver(parent,text) {
     const target=hc(["get",parent]);
@@ -554,14 +560,18 @@ function run(args,config) {
 }
 // The launcher may check availability, but only a request made from the new
 // main can take ownership. A CLI waiting on a trust prompt can appear idle.
-function checkTakeover(hc,source,ticket) {
+function checkTakeover(hc,source,ticket,nativeId,provider) {
   const address=process.env.HC_TERMINAL_ID;
   if (!address || !hc) throw Error("Herdr 메인 터미널에서 인수하세요.");
   const self=hcClient(hc)(["get",address]);
   if (self.state!=="live" || !Number.isSafeInteger(self.created_ms) || self.labels?.["herdr.delegation"])
     throw Error("인수 대상 터미널을 확인할 수 없습니다.");
   const contexts=run(["contexts","--cwd",source],{hc});
-  if (!contexts.some(row=>row.ticket===ticket)) throw Error("이 프로젝트의 작업 인수 목록을 새로 고치세요.");
+  const task=contexts.find(row=>row.ticket===ticket);
+  if (!task) throw Error("이 프로젝트의 메인 작업 목록을 새로 고치세요.");
+  if(nativeId && (task.provider!==provider || task.conversation!==nativeId ||
+     !require("./herdr-history.cjs").available(directory(source),provider,nativeId)))
+    throw Error("선택한 메인 대화를 확인할 수 없습니다. 작업 목록을 새로 고치세요.");
 }
 
 module.exports={openLedger,tx,hcClient,directory,run,argsFor,codexHistory,claudeHistory,agyHistory,delegatedCodex,boundReport,agentIdentity,checkTakeover};
