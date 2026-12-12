@@ -8,6 +8,7 @@ const verified=/테스트|검증|통과|빌드|\b(?:tests?|verified|passed|build
 function clean(text) {
   if(typeof text!=="string") return "";
   return text.slice(0,24000)
+    .replace(/-----BEGIN [^-\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\r\n]*PRIVATE KEY-----|$)/gi," ")
     .replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)/g," ")
     .replace(/<((?:system|environment_context|instructions|context|additional_metadata|tool_result|system-reminder|ide_\w+))\b[^>]*>[\s\S]*?<\/\1>/gi," ")
     .replace(/[\x00-\x09\x0b-\x1f\x7f]/g," ")
@@ -66,7 +67,7 @@ function file(state,name) {
 }
 function applyEvent(state,provider,row) {
   if(provider==="claude") {
-    if(row.isMeta || row.isSidechain || row.isCompactSummary)return;
+    if(row.isMeta || row.isSidechain || row.isCompactSummary || row.isApiErrorMessage)return;
     const body=row.message?.content;
     if(row.type==="user") {
       if(Array.isArray(body) && body.some(p=>p.type==="tool_result"))return;
@@ -75,7 +76,8 @@ function applyEvent(state,provider,row) {
       const tools=Array.isArray(body)?body.filter(p=>p.type==="tool_use"):[];
       for(const tool of tools) if(["Edit","Write","MultiEdit","NotebookEdit"].includes(tool.name))
         file(state,tool.input?.file_path || tool.input?.notebook_path);
-      assistant(state,content(body),!tools.length && row.message?.stop_reason!=="tool_use");
+      const stop=row.message?.stop_reason;
+      assistant(state,content(body),!tools.length && (stop===undefined || stop==="end_turn" || stop==="stop_sequence"));
     }
   } else if(provider==="agy") {
     if(row.type==="USER_INPUT")user(state,row.content?.match?.(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/)?.[1] ?? row.content);
@@ -107,6 +109,7 @@ function digest(state) {
   const add=(label,value)=>{if(value)lines.push("- "+label+" · "+value);};
   add("첫 요청",state.goal);
   add("최근 요청",state.requests?.filter(v=>v!==state.goal).join(" → "));
+  if(state.pending)lines.push("- 마지막 요청에 대한 최종 응답을 아직 확인하지 못했습니다.");
   add("사용자 조건·선택",state.constraints?.filter(v=>v!==state.goal && !state.requests.includes(v)).join(" / "));
   add("메인이 언급한 결정",state.decision);
   add("편집 대상",state.files?.join(", "));
@@ -114,7 +117,6 @@ function digest(state) {
   add("검증 언급",state.check);
   add("진행 상황",state.progress);
   add("후속 확인",state.next);
-  if(state.pending)lines.push("- 마지막 요청에 대한 최종 응답을 아직 확인하지 못했습니다.");
   return {preview:clip(state.requests.at(-1),240),summary:clip(lines.join("\n"),3000)};
 }
 module.exports={applyEvent,digest};

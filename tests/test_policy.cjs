@@ -208,7 +208,7 @@ test("Windows role adapter passes the resolved command and environment to the na
   fs.mkdirSync(path.join(home,".local","bin"),{recursive:true});
   const claude=path.join(bin,"claude.exe"),codex=path.join(bin,"codex.exe");
   for(const file of [claude,codex,path.join(home,".local","bin","agy.exe")]) fs.writeFileSync(file,"");
-  for(const module of ["herdr-policy.cjs","herdr-relay.cjs"])
+  for(const module of ["herdr-policy.cjs","herdr-relay.cjs","herdr-autosave.cjs","herdr-activity.cjs","herdr-work.cjs","herdr-context.cjs"])
     fs.copyFileSync(path.join(__dirname,"../src/bin",module),path.join(bin,module));
   const adapter=path.join(bin,"windows-role.cjs"), stub=path.join(bin,"capture.cjs");
   const values={TEMPLATES:bin,CLAUDE:claude,CODEX:codex};
@@ -216,14 +216,30 @@ test("Windows role adapter passes the resolved command and environment to the na
   fs.writeFileSync(adapter,source.replace(/@(TEMPLATES|CLAUDE|CODEX)@/g,(_,key)=>JSON.stringify(values[key]).slice(1,-1)));
   fs.writeFileSync(stub,`
     const cp=require("node:child_process");
+    let monitor;
+    cp.execFileSync=(exe,argv)=>{
+      if(argv[0]==="--help")return "--system-prompt-snapshot";
+      if(exe==="@HC@" && argv.join(" ")==="get --json t3")
+        return JSON.stringify({state:"live",address:"t3",created_ms:36,cwd:process.cwd(),labels:{"herdr.space":"test"}});
+      throw Error("unexpected call");
+    };
+    cp.spawn=(exe,argv,opts)=>{
+      if(!argv[0].endsWith("herdr-autosave.cjs") || argv[1]!=="--follow" || !opts.windowsHide || !opts.detached)
+        throw Error("unexpected watcher");
+      monitor=JSON.parse(argv[2]);
+      return {on(){},unref(){}};
+    };
     cp.spawnSync=(exe,argv,opts)=>{
       if(argv[0]==="sandbox" && argv[1]==="--help") return {status:0,stdout:"--permission-profile"};
-      console.log(JSON.stringify({exe,argv,cwd:opts.cwd,source:opts.env.HERDR_SOURCE_DIR}));
+      console.log(JSON.stringify({exe,argv,cwd:opts.cwd,source:opts.env.HERDR_SOURCE_DIR,monitor}));
       return {status:0};
     };`);
-  const env={...process.env,HOME:home,USERPROFILE:home,LOCALAPPDATA:path.join(home,"local")};
+  const env={...process.env,HOME:home,USERPROFILE:home,LOCALAPPDATA:path.join(home,"local"),HC_TERMINAL_ID:"t3",HERDR_AUTOSAVE:"1"};
+  const conversation=require("node:crypto").randomUUID();
   for(const [role,model,args,expected] of [
     ["main","gpt-test",[],"--approve-for-me"],["main","gpt-test",["--resume","codex"],"resume"],
+    ["main","claude-test",[],"--session-id"],["main","claude-test",["--resume","claude"],"--resume"],
+    ["main","gemini-test",[],"--agent"],["main","gemini-test",["--resume","agy","--conversation",conversation],conversation],
     ["planner","claude-test",[],"herdr-host"],["reviewer","gemini-test",[],"accept-edits"]
   ]){
     fs.writeFileSync(path.join(bin,role+".md"),"---\ncommand: cli --model "+model+" --sandbox read-only\n---\nrole notes");
@@ -233,6 +249,19 @@ test("Windows role adapter passes the resolved command and environment to the na
     assert.equal(launch.source,fs.realpathSync.native(cwd));
     assert.equal(launch.cwd,launch.source);
     assert.ok(launch.argv.includes(expected));
+    if(role==="main"){
+      const provider=model.startsWith("gpt")?"codex":model.startsWith("gemini")?"agy":"claude";
+      assert.equal(launch.monitor?.provider,provider,r.stderr);
+      assert.deepEqual(launch.monitor.self,{address:"t3",created_ms:36});
+      if(provider==="claude" && !args.length)assert.ok(launch.argv.includes(launch.monitor.session));
+      if(provider!=="claude")assert.ok(launch.argv.includes(launch.monitor.relay));
+      if(provider==="agy" && !args.length)assert.ok(launch.argv.includes(launch.monitor.alias));
+      if(provider==="agy" && args.length)assert.equal(launch.monitor.session,conversation);
+      const off=spawnSync(process.execPath,["-r",stub,adapter,"open",role,...args],
+        {cwd,env:{...env,HERDR_AUTOSAVE:"0"},encoding:"utf8",timeout:10000});
+      assert.equal(off.status,0,off.stderr);
+      assert.equal(JSON.parse(off.stdout).monitor,undefined);
+    }else assert.equal(launch.monitor,undefined);
     if(process.platform==="win32" && role==="planner") assert.ok(launch.argv.includes("--headless"));
   }
   for(const provider of ["claude","codex","agy"]) {

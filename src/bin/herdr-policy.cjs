@@ -232,7 +232,7 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
       const relay = relayDirectory();
       allowed.push("write_file("+relay+")");
       flags.push("--settings",quote({enableTerminalSandbox:true,toolPermission:"proceed-in-sandbox",permissions}));
-      monitor({alias,session});
+      monitor({alias,session,relay});
       return {env,cwd:source,argv:[process.execPath,require.resolve("./herdr-relay.cjs"),role,source,relay,argv[0],...flags,...args,...tail]};
     }
     if (checking) {

@@ -6,7 +6,7 @@ const {pathToFileURL}=require("node:url");
 const {DatabaseSync}=require("node:sqlite");
 const {openLedger,directory,tx}=require("../src/bin/herdr-work.cjs");
 const {contextAction}=require("../src/bin/herdr-context.cjs");
-const {roots,locate,isMain,tick}=require("../src/bin/herdr-autosave.cjs");
+const {roots,locate,isMain,tick,followerIdentity}=require("../src/bin/herdr-autosave.cjs");
 const {applyEvent,digest}=require("../src/bin/herdr-activity.cjs");
 
 function fixture(t) {
@@ -82,6 +82,7 @@ test("Codex binds the precise relay for new and resumed threads, never a workspa
   const current=main("codex",2),other=main("codex",3);
   current.relay=path.join(root,".relay-test");other.relay=path.join(root,".relay-b");
   const {file,id,index}=create(current.relay,true);
+  new DatabaseSync(path.join(dirs.sqlite,"state_1.sqlite")).close();
   const second=create(other.relay);
   t.after(()=>index.close());
   append(file,codex("UserMessage","파일 검토 및 보고"),codex("AgentMessage","진행 중","commentary"),
@@ -96,8 +97,42 @@ test("Codex binds the precise relay for new and resumed threads, never a workspa
     codex("AgentMessage","리뷰를 마쳤습니다","final_answer"));
   tick(db,current,dirs);
   assert.match(run(current,"context").markdown,/a\.md/);
+  fs.rmdirSync(current.relay);
+  assert.equal(locate(current,dirs).id,id);
   create(current.relay);
   assert.equal(locate(current,dirs),undefined);
+});
+
+test("a missing app status only matches the foreground relay of this exact launch",
+  {skip:process.platform==="win32"}, t=>{
+  const {cwd,main,root}=fixture(t),spec=main("agy",52);
+  spec.relay=path.join(root,".relay-a");
+  const argv=[process.execPath,require.resolve("../src/bin/herdr-relay.cjs"),"main",cwd,spec.relay,"/bin/agy"];
+  const foreground={name:"node",pid:52,argv};
+  assert.equal(followerIdentity({foreground},spec),"agy:52");
+  for(const [index,other] of [[1,"other.cjs"],[2,"code"],[3,root],[4,".relay-b"],[5,"codex"]]) {
+    const bad=argv.slice();
+    bad[index]=other;
+    assert.equal(followerIdentity({foreground:{...foreground,argv:bad}},spec),null);
+  }
+});
+
+test("an interruption, API error or notification cannot erase the last pending request",t=>{
+  const {db,dirs,cwd,main,run}=fixture(t),spec=main("claude",12);
+  spec.session=randomUUID();
+  const file=path.join(dirs.claude,"projects","test",spec.session+".jsonl");
+  append(file,claude(spec.session,cwd,"작업을 검토해\n-----BEGIN PRIVATE KEY-----\nhidden\n-----END PRIVATE KEY-----"),
+    {type:"assistant",sessionId:spec.session,cwd,message:{content:"계획을 확인 중",stop_reason:null}},
+    {...claude(spec.session,cwd,"Rate limit","assistant"),isApiErrorMessage:true},
+    claude(spec.session,cwd,"<task-notification>unrelated</task-notification>"),
+    claude(spec.session,cwd,"unrelated reply","assistant"));
+  assert.equal(tick(db,spec,dirs),"saved");
+  const note=run(spec,"context");
+  assert.match(note.markdown,/작업을 검토해/);
+  assert.match(note.markdown,/계획을 확인 중/);
+  assert.match(note.markdown,/최종 응답을 아직/);
+  assert.doesNotMatch(note.markdown,/hidden|Rate limit|unrelated/);
+  assert.equal(tick(db,spec,dirs),undefined);
 });
 
 test("agy matches the launch alias or explicit resumed ID and rejects nested conversations",t=>{
@@ -151,6 +186,19 @@ test("takeover waits for a confirmed claim, preserves context and fences the old
   assert.match(result.markdown,/표 추가/);
   assert.doesNotMatch(result.markdown,/자동 응답|자동 메시지|이전 소유자의 요청/);
   assert.equal(run(b,"contexts").length,1);
+  const resumed=main("codex",3);
+  resumed.relay=path.join(root,".relay-c");
+  fs.mkdirSync(resumed.relay);
+  append(file,{type:"event_msg",payload:{type:"thread_settings_applied",
+    thread_settings:{runtime_workspace_roots:[resumed.relay]}}});
+  tick(db,resumed,dirs);
+  assert.equal(run(b,"contexts").length,1);
+  append(file,codex("UserMessage","그래프도 추가"));
+  assert.equal(tick(db,resumed,dirs),"saved");
+  assert.match(run(resumed,"context").markdown,/요약본 만들기/);
+  assert.match(run(resumed,"context").markdown,/그래프도 추가/);
+  assert.equal(run(b,"context").ticket,result.ticket);
+  assert.doesNotMatch(run(b,"context").markdown,/그래프도 추가/);
   assert.equal(isMain({...b.self,created_ms:99},b),false);
   assert.equal(isMain({...b.self,labels:{...b.self.labels,"herdr.delegation":"child"}},b),false);
 });

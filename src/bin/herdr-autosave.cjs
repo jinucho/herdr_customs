@@ -17,6 +17,13 @@ const parse=line=>{try{return JSON.parse(line);}catch{return null;}};
 function sameFolder(value,cwd) {
   try{return typeof value==="string" && directory(value)===cwd;}catch{return false;}
 }
+function sameRelay(value,relay) {
+  // The relay cleans up before our final read. Its absolute launch path is
+  // still unique even when the directory is no longer available to realpath.
+  if(typeof value!=="string" || !path.isAbsolute(value))return false;
+  if(path.relative(value,relay)==="")return true;
+  try{return sameFolder(value,directory(relay));}catch{return false;}
+}
 function fileWithin(root,file) {
   try {
     const relative=path.relative(directory(root),directory(file));
@@ -46,7 +53,7 @@ function claudeSource(spec,root) {
   // The interactive resume picker selects its conversation after launch.
   const pid=Number(spec.agent.split(":")[1]);
   const record=path.join(root,"sessions",pid+".json");
-  if(fs.existsSync(record)) {
+  if(!id && fs.existsSync(record)) {
     const r=parse(fs.readFileSync(record,"utf8"));
     if(r?.pid===pid && sameFolder(r.cwd,spec.cwd) && uuid.test(r.sessionId)) id=r.sessionId;
   }
@@ -79,9 +86,13 @@ function codexSource(spec,dirs) {
   if(!spec.relay)return;
   const found=new Map();
   for(const entry of entries(dirs.sqlite).filter(f=>/^state_\d+\.sqlite$/.test(f.name))) {
-    const rows=select(path.join(dirs.sqlite,entry.name),db=>db.prepare(
-      "SELECT id,rollout_path,cwd FROM threads WHERE source='cli' AND updated_at>=? ORDER BY updated_at DESC"
-    ).all(Math.floor(spec.started/1000)-60));
+    const rows=select(path.join(dirs.sqlite,entry.name),db=>{
+      const columns=db.prepare("PRAGMA table_info(threads)").all().map(c=>c.name);
+      if(!["id","rollout_path","cwd","source","updated_at"].every(c=>columns.includes(c)))return [];
+      return db.prepare(
+        "SELECT id,rollout_path,cwd FROM threads WHERE source='cli' AND updated_at>=? ORDER BY updated_at DESC"
+      ).all(Math.floor(spec.started/1000)-60);
+    });
     for(const {id,rollout_path:file,cwd} of rows) {
       if(!uuid.test(id) || !sameFolder(cwd,spec.cwd) || !fileWithin(path.join(dirs.codex,"sessions"),file))continue;
       const size=fs.statSync(file).size;
@@ -98,7 +109,7 @@ function codexSource(spec,dirs) {
         const roots=item?.type==="session_meta"?payload?.runtime_workspace_roots:
           item?.type==="turn_context"?payload?.sandbox_policy?.writable_roots:
           item?.type==="event_msg" && payload?.type==="thread_settings_applied"?payload.thread_settings?.runtime_workspace_roots:null;
-        return Array.isArray(roots) && roots.some(dir=>sameFolder(dir,directory(spec.relay)));
+        return Array.isArray(roots) && roots.some(dir=>sameRelay(dir,spec.relay));
       });
       if(matched)found.set(id,{id,file});
     }
@@ -156,8 +167,11 @@ function advance(source,spec,state,final=false) {
 
 function save(db,spec,source,state) {
   const note=digest(state);
-  if(!note || state.ignore)return;
-  const json=JSON.stringify(state);
+  if(!note)return;
+  // Suppression is local to the current input stream. A notification in the
+  // same read as a real request must not prevent that request being saved.
+  const {ignore,...work}=state;
+  const json=JSON.stringify(work);
   if(json===source.saved)return;
   const updated=Date.now();
   const result=tx(db,()=>{
@@ -186,6 +200,20 @@ function isMain(info,spec) {
     (!info.labels["herdr.role"] || info.labels["herdr.role"]==="main");
 }
 
+function followerIdentity(info,spec) {
+  const agent=agentIdentity(info);
+  if(agent || info.status?.app)return agent;
+  // A non-interactive or idle POSIX CLI may not publish app status. Only
+  // accept this launch's exact foreground relay, never an arbitrary Node PID.
+  if(process.platform==="win32")return null;
+  const {argv,pid,name}=info.foreground || {};
+  if(name!=="node" || !Number.isSafeInteger(pid) || pid<=0 || !spec.relay ||
+     !Array.isArray(argv) || argv[1]!==require.resolve("./herdr-relay.cjs") || argv[2]!=="main" ||
+     !sameFolder(argv[3],spec.cwd) || argv[4]!==spec.relay ||
+     path.basename(argv[5] || "")!==spec.provider)return null;
+  return spec.provider+":"+pid;
+}
+
 function tick(db,spec,dirs,final=false) {
   const own=ownerContext(db,spec.ns,spec.cwd,spec.self,spec.agent);
   if(spec.bound && (own?.id!==spec.bound.id || own.ticket!==spec.bound.ticket))return "moved";
@@ -195,7 +223,13 @@ function tick(db,spec,dirs,final=false) {
     const source=locate(spec,dirs);
     if(!source)return "waiting";
     spec.source=source;
-    const prior=own && db.prepare("SELECT state FROM automatic_checkpoints WHERE context_id=?").get(own.id);
+    let prior=own && db.prepare("SELECT state FROM automatic_checkpoints WHERE context_id=?").get(own.id);
+    // A native resume following a cross-provider takeover has only the new
+    // provider's turns on disk. Keep the inherited goal, but never transfer
+    // ownership, reports or manual notes without an explicit takeover.
+    if(!prior && !spec.takeover)prior=db.prepare(`SELECT a.state FROM automatic_checkpoints a
+      JOIN main_contexts c ON c.id=a.context_id WHERE c.ns=? AND c.cwd=? AND a.provider=? AND a.conversation=?
+      ORDER BY a.updated DESC LIMIT 1`).get(spec.ns,spec.cwd,spec.provider,source.id);
     spec.state=prior?JSON.parse(prior.state):{};
     source.saved=JSON.stringify(spec.state);
   }
@@ -207,7 +241,7 @@ async function follow(spec) {
   const hc=hcClient(spec.hc,spec.ns), dirs=roots();
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const db=openLedger(spec.store);
-  let misses=0, failures=0, checkAt=0;
+  let misses=0, failures=0, checkAt=0, unrecognized=0;
   try {
     for(;;) {
       if(Date.now()>=checkAt) {
@@ -215,12 +249,14 @@ async function follow(spec) {
         try {info=hc(["get",spec.self.address]);misses=0;}
         catch {if(++misses<3){await wait(1000);continue;}}
         if(!isMain(info,spec))break;
-        const agent=agentIdentity(info);
+        const agent=followerIdentity(info,spec);
+        if(!agent && spec.agent && ++unrecognized<4) {await wait(1000);continue;}
         if(!agent || !agent.startsWith(spec.provider+":")) {
           if(spec.agent || Date.now()-spec.started>180000)break;
           await wait(800);
           continue;
         }
+        unrecognized=0;
         if(spec.agent && agent!==spec.agent)break;
         spec.agent=agent;
         checkAt=Date.now()+10000;
@@ -270,7 +306,7 @@ function start(spec) {
   child.unref();
 }
 
-module.exports={start,follow,roots,locate,tick,isMain};
+module.exports={start,follow,roots,locate,tick,isMain,followerIdentity};
 if(require.main===module && process.argv[2]==="--follow") {
   follow(JSON.parse(process.argv[3])).catch(()=>{process.exitCode=1;});
 }
