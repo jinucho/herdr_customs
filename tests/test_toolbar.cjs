@@ -57,6 +57,10 @@ test("expired quotas are hidden and old observations marked",()=>{
   assert.equal(quotaInfo("Claude","Mac",data,20).summary,"5h 0%  ·  주간 82%");
   assert.equal(quotaInfo("Claude","Mac",data,730).summary,"주간 82% *");
   assert.equal(quotaInfo("Claude","Mac",data,999).summary,"조회 불가");
+  const agy={agy:{at:100,windows:[{label:"Gemini 주간",left:41},{label:"Gemini 5시간",left:99}]}};
+  assert.equal(quotaInfo("agy","WSL",agy,110).summary,"5h 99%  ·  주간 41%");
+  assert.equal(agy.agy.windows[0].label,"Gemini 주간");
+  assert.equal(quotaInfo("agy","WSL",agy,850).summary,"조회 불가");
 });
 
 test("takeover choices appear once and require the selected ticket",()=>{

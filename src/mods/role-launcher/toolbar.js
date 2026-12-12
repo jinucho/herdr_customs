@@ -9,7 +9,10 @@ const icon = (name, size, color) => svg("mods/workspace-chrome/"+name+".svg").si
 const rule = t => div().h(1).w_full().flex_none().bg(t.border);
 
 export function density(width) {
-  return {models:width>=900, quotas:width>=1130, icons:width<560, fold:width<310};
+  const quotas=width>=1190;
+  // Reserve space for the menu, utilities and icons before sizing five model labels.
+  const modelWidth=Math.min(110,Math.floor((width-(quotas?850:480))/5));
+  return {models:width>=900, modelWidth, quotas, icons:width<600, fold:width<310};
 }
 
 export function quotaInfo(name, host, quota, now) {
@@ -18,6 +21,8 @@ export function quotaInfo(name, host, quota, now) {
   const windows=(record?.windows || []).filter(w=>w && Number.isFinite(w.left) &&
     (w.reset>now || (name==="agy" && !w.reset && now-record.at<600)));
   const short = label => label.endsWith("5시간") ? "5h" : label.endsWith("주간") ? "주간" : label;
+  const order = w => short(w.label)==="5h" ? 0 : short(w.label)==="주간" ? 1 : 2;
+  windows.sort((a,b)=>order(a)-order(b));
   const summary=windows.map(w=>short(w.label)+" "+w.left+"%").join("  ·  ");
   return {name,host,windows,stale,at:record?.at,
     summary: summary ? summary+(stale?" *":"") : quota ? "조회 불가" : "조회 중"};
@@ -77,7 +82,7 @@ function roleControl(view,role,target,mode,t,disabled) {
         .when(Boolean(pending),el=>el.spin(900)))
       .when(!mode.icons,el=>el.child(v_flex().gap(1)
         .child(div().text_size(13).font_semibold().text_color(disabled?t.dim:t.foreground).child(label))
-        .when(mode.models,box=>box.child(div().max_w(103).truncate().text_size(11)
+        .when(mode.models,box=>box.child(div().max_w(mode.modelWidth).truncate().text_size(11)
           .text_color(disabled?t.dim:t.muted).child(info.display))))));
 }
 
@@ -114,8 +119,9 @@ export function renderToolbar(view,roles,target) {
     .accessibility_label("메인 세션 옵션").tooltip("이번만 모델 선택 · 작업 인수 · 대화 이어가기")
     .child(icon("chevron-down",14,disabled?t.dim:t.foreground));
   const quota=control("usage",t).accessibility_label("잔여 한도와 TPS 리포트")
-    .tooltip("사용량 상세 · 갱신 시각 · TPS 리포트")
+    .tooltip("잔여 한도 · 갱신 시각 · TPS 리포트")
     .child(h_flex().items_center().gap(8)
+      .when(mode.quotas,el=>el.child(div().pr(6).text_size(11.5).text_color(t.muted).child("잔여 한도")))
       .when(mode.quotas,el=>el.child(h_flex().items_center().gap(20).children(rows.map(row=>
         v_flex().gap(1)
           .child(div().text_size(12).font_semibold().text_color(t.foreground).child(row.name))
@@ -135,7 +141,7 @@ export function renderToolbar(view,roles,target) {
     .child(h_flex().min_w(0).flex_1().items_center().px(mode.icons?0:8).gap(6)
       .when(!mode.icons && !status && Boolean(folder),el=>el.child(icon("folder",14,t.dim)))
       .when(!mode.icons,el=>el.child(div().min_w(0).truncate().text_size(11.5)
-        .text_color(status?t.blocked:t.muted).tooltip(status || target.folder || "현재 터미널")
+        .text_color(target.error || view.error?t.blocked:t.muted).tooltip(status || target.folder || "현재 터미널")
         .child(status || folder || ""))))
     .child(popover(view,"quota-menu",quota,usageMenu(view,rows,t),true))
     .child(div().w(1).h(20).bg(t.border))
