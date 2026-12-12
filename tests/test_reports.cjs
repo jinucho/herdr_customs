@@ -169,8 +169,11 @@ test("a selected main transfers only its own project work, including live and pe
   assert.deepEqual(run("","contexts"),[]);
   assert.throws(()=>run("b","takeover","--from",note.ticket));
   process.env.HC_SESSION="test";
+  terminals.get("b").status={state:"blocked",kind:"permission"};
+  assert.throws(()=>run("b","takeover","--from",note.ticket),/사용자 입력/);
   const preview=run("b","context","--from",note.ticket);
   assert.equal(preview.owner,"a");
+  terminals.get("b").status={state:"working"};
   const claim=run("b","takeover","--from",note.ticket);
   assert.notEqual(claim.ticket,note.ticket);
   assert.equal(claim.owner,"b");

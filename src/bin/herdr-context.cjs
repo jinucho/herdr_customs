@@ -102,6 +102,8 @@ function contextAction(db,ns,cwd,self,agent,action,options) {
   if (action==="takeover") {
     if (!from) throw Error("인수할 작업을 선택하세요.");
     if (own?.previous_ticket===from || own?.ticket===from) return snapshot(db,own);
+    if (self.status?.state==="blocked" || self.status?.kind==="permission")
+      throw Error("새 메인의 사용자 입력 대기가 끝난 뒤 인수하세요.");
     if (own) throw Error("이미 작업 중인 메인입니다. 새 메인에서 인수하세요.");
     const source=db.prepare("SELECT * FROM main_contexts WHERE ns=? AND cwd=? AND ticket=?").get(ns,cwd,from);
     if (!source) throw Error("작업이 이전되었거나 프로젝트가 다릅니다. 목록을 새로 고치세요.");

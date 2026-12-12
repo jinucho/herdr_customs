@@ -150,7 +150,7 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
   if (takeover) {
     if (role!=="main" || hasTask || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(takeover))
       throw Error("잘못된 메인 인수 요청입니다.");
-    if (materialize) require("./herdr-work.cjs").watchTakeover(hc,source,provider,takeover);
+    if (materialize) require("./herdr-work.cjs").checkTakeover(hc,source,takeover);
     if (provider==="agy") tail.push("--prompt-interactive");
     if (provider==="claude") tail.push("--");
     tail.push("이 프로젝트의 메인 작업 인수 요청입니다. 먼저 다음 명령을 실행해 연결과 인계 내용을 확인하세요.\n"+

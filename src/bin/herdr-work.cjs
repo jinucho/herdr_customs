@@ -68,10 +68,7 @@ for($i=0;$proc -and $i -lt 5;$i++){
   if($proc.Name -eq 'node.exe'){
     if($proc.CommandLine -notmatch '(herdr-relay\.cjs"?\s|herdr-policy\.cjs"?\s+"?--env\b|windows-role\.cjs"?\s+"?open\b|herdr-work\.cjs"?\s+"?--private-codex\b)'){break}
   } elseif($proc.Name -notin @('cmd.exe','pwsh.exe','powershell.exe')){break}
-  $children=@($procs | Where-Object {
-    $_.ParentProcessId -eq $proc.ProcessId -and $_.Name -notin @('conhost.exe','OpenConsole.exe') -and
-      -not ($_.Name -eq 'node.exe' -and $_.CommandLine -match 'herdr-work\.cjs"?\s+"?--watch\b')
-  })
+  $children=@($procs | Where-Object { $_.ParentProcessId -eq $proc.ProcessId -and $_.Name -notin @('conhost.exe','OpenConsole.exe') })
   if($children.Count -ne 1){break}
   $proc=$children[0]
 }`;
@@ -404,8 +401,6 @@ function run(args,config) {
         o["--task"]=fs.readFileSync(o["--task-file"],"utf8");
       }
       const agent=agentIdentity(self);
-      if (config.expected && (config.expected.created!==self.created_ms || config.expected.agent!==agent))
-        throw Error("인수 도중 메인이 교체되었습니다.");
       if (action==="takeover" && self.cwd && directory(self.cwd)!==cwd)
         throw Error("인수할 프로젝트에서 메인을 시작하세요.");
       return tx(db,()=>contextAction(db,namespace,cwd,self,agent,action,o));
@@ -544,9 +539,9 @@ function run(args,config) {
     });
   } finally {db.close();}
 }
-// An explicit handover starts in a new terminal. Wait for the native CLI to
-// replace the launcher before binding reports, even if the model has no quota.
-function watchTakeover(hc,source,provider,ticket) {
+// The launcher may check availability, but only a request made from the new
+// main can take ownership. A CLI waiting on a trust prompt can appear idle.
+function checkTakeover(hc,source,ticket) {
   const address=process.env.HC_TERMINAL_ID;
   if (!address || !hc) throw Error("Herdr 메인 터미널에서 인수하세요.");
   const self=hcClient(hc)(["get",address]);
@@ -554,33 +549,11 @@ function watchTakeover(hc,source,provider,ticket) {
     throw Error("인수 대상 터미널을 확인할 수 없습니다.");
   const contexts=run(["contexts","--cwd",source],{hc});
   if (!contexts.some(row=>row.ticket===ticket)) throw Error("이 프로젝트의 작업 인수 목록을 새로 고치세요.");
-  const watcher=require("node:child_process").spawn(process.execPath,
-    [__filename,"--watch",hc,String(self.created_ms),provider,ticket],
-    {cwd:source,detached:true,stdio:"ignore",windowsHide:true});
-  watcher.unref();
 }
 
-async function waitForMain(hc,created,provider,ticket) {
-  const call=hcClient(hc);
-  const until=Date.now()+90000;
-  while(Date.now()<until) {
-    await new Promise(resolve=>setTimeout(resolve,500));
-    const self=call(["get",process.env.HC_TERMINAL_ID]);
-    if (self.state!=="live" || self.created_ms!==Number(created)) return;
-    const agent=agentIdentity(self);
-    if (!agent?.startsWith(provider+":") ||
-        !["idle","working","done"].includes(self.status?.state)) continue;
-    // Verify again inside run; a stale picker must not redirect a second main.
-    run(["takeover","--from",ticket],{hc,expected:{created:self.created_ms,agent}});
-    return;
-  }
-}
-
-module.exports={run,argsFor,codexHistory,claudeHistory,agyHistory,delegatedCodex,boundReport,agentIdentity,watchTakeover};
+module.exports={run,argsFor,codexHistory,claudeHistory,agyHistory,delegatedCodex,boundReport,agentIdentity,checkTakeover};
 if(require.main===module) {
-  if(process.argv[2]==="--watch") {
-    waitForMain(...process.argv.slice(3)).catch(()=>{process.exitCode=1;});
-  } else if(process.argv[2]==="--private-codex") {
+  if(process.argv[2]==="--private-codex") {
     const [, , ,dir,exe,...args]=process.argv;
     if(dir!==homes().privateDir || path.basename(exe).toLowerCase()!=="codex.exe") throw Error("Invalid private Codex launch");
     const result=require("node:child_process").spawnSync(exe,args,{stdio:"inherit",windowsHide:false,
