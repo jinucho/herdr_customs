@@ -327,7 +327,8 @@ function run(args,config) {
     return {new_or_followup:"ROLE --work-key KEY --task TEXT [--cwd DIR]",existing:"ROLE --continue DELEGATION_ID --task TEXT",
       discover:"list [--cwd DIR]",results:"results --continue ID [--cwd DIR]",report:"report --request UUID MESSAGE",
       context:"contexts | context [--from TICKET] | takeover --from TICKET | checkpoint --task TEXT | ack --report N --state read|applied",role:roles};
-  if(process.env.HERDR_AGY_RELAY) return require("./herdr-relay.cjs").request(process.env.HERDR_AGY_RELAY,args);
+  const relay=process.env.HERDR_ROLE_RELAY || process.env.HERDR_AGY_RELAY;
+  if(relay) return require("./herdr-relay.cjs").request(relay,args);
   const address=process.env.HC_TERMINAL_ID;
   if(!address && action!=="contexts") throw Error("Herdr 터미널에서 실행하세요.");
   const self=action==="contexts" ? {} : hc(["get",address]);

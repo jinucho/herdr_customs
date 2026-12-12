@@ -36,6 +36,12 @@ test("fresh, delegated and resumed sessions resolve policy from role and host",t
       if(provider==="codex") {
         assert.equal(args.includes("--approve-for-me"),!verify);
         assert.equal(args.includes('default_permissions="herdr-verify"'),verify);
+        assert.equal(Boolean(plan.env.HERDR_ROLE_RELAY),role==="main");
+        if(role==="main") {
+          assert.ok(args.includes(require.resolve("../src/bin/herdr-relay.cjs")));
+          assert.ok(args.some(v=>v.startsWith("shell_environment_policy.set.HERDR_ROLE_RELAY=")));
+          assert.ok(!args.includes(req.store));
+        }
       }else{
         const mode = provider==="agy" && verify ? (role==="planner"?"plan":"accept-edits") : "auto";
         assert.equal(args[args.indexOf(provider==="claude"?"--permission-mode":"--mode")+1],mode);
@@ -85,6 +91,29 @@ test("real Codex sandbox permits verification and rejects a source edit",
     assert.equal(result.status,0,result.stderr);
     assert.equal(fs.readFileSync(path.join(p.env.HERDR_SCRATCH_DIR,"result"),"utf8"),"42");
   }
+});
+
+test("Codex main uses its scoped relay without exposing the host control socket", {skip:process.platform==="win32"},t=>{
+  const req=fixture(t),root=path.dirname(req.store);
+  const codex=path.join(root,"codex"),relay=path.join(root,"herdr-relay.cjs");
+  fs.mkdirSync(root,{recursive:true});
+  fs.copyFileSync(require.resolve("../src/bin/herdr-relay.cjs"),relay);
+  fs.writeFileSync(path.join(root,"herdr-delegate"),`#!/usr/bin/env node
+    const assert=require('node:assert/strict');
+    assert.equal(process.env.HERDR_ROLE_RELAY,undefined);
+    const args=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+    console.log(JSON.stringify({args}));`,{mode:0o700});
+  fs.writeFileSync(codex,`#!/usr/bin/env node
+    const work=require(${JSON.stringify(require.resolve("../src/bin/herdr-work.cjs"))});
+    console.log(JSON.stringify(work.run(["checkpoint","--task","save state"],{})));`,{mode:0o700});
+  const plan=launchPolicy({...req,role:"main",argv:[codex,"-c",'shell_environment_policy.include_only=["HOME"]']});
+  const include=plan.argv.find(a=>a.startsWith("shell_environment_policy.include_only="));
+  assert.ok(include.includes("HERDR_ROLE_RELAY"));
+  const r=spawnSync(process.execPath,[relay,...plan.argv.slice(2)],{cwd:req.cwd,env:{...process.env,...plan.env},
+    encoding:"utf8",timeout:10000});
+  assert.equal(r.status,0,r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).args,["checkpoint","--task","save state"]);
+  assert.ok(!fs.existsSync(plan.env.HERDR_ROLE_RELAY));
 });
 
 test("agy host relays only Herdr requests bound to the role and project",t=>{

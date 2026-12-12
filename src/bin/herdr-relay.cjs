@@ -1,4 +1,4 @@
-// agy's terminal sandbox cannot open the Herdr control socket. Pass only the
+// Sandboxed CLI shells cannot open the Herdr control socket. Pass only the
 // existing delegation protocol across it. The host selects the terminal, CLI,
 // project and role; a request never supplies a command to run on the host.
 const fs = require("node:fs");
@@ -80,10 +80,12 @@ function serve(role, source, dir, provider, args) {
   source = fs.realpathSync.native(source);
   const env = {...process.env};
   delete env.HERDR_AGY_RELAY;
+  delete env.HERDR_ROLE_RELAY;
   const command = process.platform==="win32"
     ? [process.execPath,path.join(__dirname,"windows-role.cjs"),"delegate"]
     : [path.join(__dirname,"herdr-delegate")];
-  const child = spawn(provider,args,{stdio:"inherit",env:{...env,HERDR_AGY_RELAY:dir}});
+  const key=path.basename(provider).toLowerCase().replace(/\.exe$/,"")==="codex" ? "HERDR_ROLE_RELAY" : "HERDR_AGY_RELAY";
+  const child = spawn(provider,args,{stdio:"inherit",env:{...env,[key]:dir}});
   function drain() {
     for (const file of fs.readdirSync(dir)) {
       if (!/^[a-f\d-]{36}\.request$/.test(file)) continue;

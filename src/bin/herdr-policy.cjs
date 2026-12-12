@@ -109,16 +109,11 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
   const source = fs.realpathSync.native(cwd);
   const {scratch,cache,ledger,handoffs}=workPaths(source,role,id,store);
   const writes = [scratch,cache,handoffs];
-  if (role === "main" && provider !== "agy") writes.push(ledger);
+  if (role === "main" && provider === "claude") writes.push(ledger);
   const checking = !["main","code"].includes(role);
   const env = {HERDR_SOURCE_DIR:source, HERDR_SCRATCH_DIR:scratch, UV_CACHE_DIR:path.join(cache,"uv"), PIP_CACHE_DIR:path.join(cache,"pip"),
     npm_config_cache:path.join(cache,"npm"), TMPDIR:scratch, TEMP:scratch, TMP:scratch};
   if (provider === "claude") env.CLAUDE_CODE_TMPDIR=scratch;
-  // Native Windows lacks the POSIX launcher's HC_* include list. Forward the
-  // main's identity to Codex shells, never to a newly created child terminal.
-  if (role==="main" && provider==="codex" && process.platform==="win32") {
-    for (const key of ["HC_TERMINAL_ID","HC_SESSION"]) if (process.env[key]) env[key]=process.env[key];
-  }
   function guard(dir) {
     // Resolve existing ancestors too: a symlink in the state tree must never
     // turn a cache grant into a write grant on the source checkout.
@@ -135,6 +130,9 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
   }
   if (checking) writes.forEach(guard);
   if (materialize) for (const dir of writes) fs.mkdirSync(dir,{recursive:true,mode:0o700});
+  function relayDirectory() {
+    return materialize ? fs.mkdtempSync(path.join(path.dirname(scratch),".relay-")) : path.join(path.dirname(scratch),".relay-preview");
+  }
 
   // Add policy options before provider subcommands, never parse the user's task as a flag.
   const args = cleanOptions(argv.slice(1,hasTask ? -1 : undefined),provider);
@@ -161,6 +159,12 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
   }
   let flags;
   if (provider === "codex") {
+    // The sandbox cannot access the core lock/socket. Keep those on the host
+    // and give the main CLI only its own queue for project-scoped requests.
+    if (role==="main") {
+      env.HERDR_ROLE_RELAY=relayDirectory();
+      writes.push(env.HERDR_ROLE_RELAY);
+    }
     if (checking && materialize) {
       const help=spawnSync(argv[0],["sandbox","--help"],{encoding:"utf8",timeout:10000,windowsHide:true});
       if (help.status!==0 || !help.stdout.includes("--permission-profile"))
@@ -173,6 +177,8 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
     for (let i=0;i<args.length;i++) if (args[i].startsWith(prefix)) {
       args[i]=prefix+quote([...new Set([...JSON.parse(args[i].slice(prefix.length)),...Object.keys(env)])]);
     }
+    if (role==="main") return {env,cwd:source,argv:[process.execPath,require.resolve("./herdr-relay.cjs"),
+      role,source,env.HERDR_ROLE_RELAY,argv[0],...flags,...args,...tail]};
   } else {
     // Claude plan mode also stops for the MCP tool that reports completion.
     // The host sandbox already enforces a planner's read-only source access.
@@ -210,7 +216,7 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
       } else {
         allowed.push("write_file("+source+")");
       }
-      const relay = materialize ? fs.mkdtempSync(path.join(path.dirname(scratch),".relay-")) : path.join(path.dirname(scratch),".relay-preview");
+      const relay = relayDirectory();
       allowed.push("write_file("+relay+")");
       flags.push("--settings",quote({enableTerminalSandbox:true,toolPermission:"proceed-in-sandbox",permissions}));
       return {env,cwd:source,argv:[process.execPath,require.resolve("./herdr-relay.cjs"),role,source,relay,argv[0],...flags,...args,...tail]};
