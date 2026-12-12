@@ -166,7 +166,8 @@ export default class RoleLauncher extends View {
     const { space, terminal, windows } = target;
     const launchArgs = resume ? ["--resume",resume,...selectionArgs] : selectionArgs;
     const provider = resume || (selectionArgs[0]==="--takeover" ? selectionArgs[1] : null);
-    const label = provider ? (resume?"메인 이어가기 · ":"작업 인수 · ")+({claude:"Claude Code",codex:"Codex",agy:"agy"}[provider]) : role.label;
+    const action = !resume ? "작업 인수" : selectionArgs.includes("--from") ? "메인 이어가기" : "대화 재개";
+    const label = provider ? action+" · "+({claude:"Claude Code",codex:"Codex",agy:"agy"}[provider]) : role.label;
     this.pending = resume ? "resume-"+resume : role.id;
     this.error = false;
     this.message = `${label} 세션을 여는 중…`;

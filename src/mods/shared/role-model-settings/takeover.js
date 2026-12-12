@@ -32,7 +32,7 @@ export function takeoverDialog(view,t) {
   const selected=!history && view.contexts.find(row=>row.ticket===view.selectedTicket);
   const disabled=(!history && !selected) || view.saving || view.loading;
   const hint=history?"대화를 찾을 CLI를 고르세요.":!selected?"이어갈 작업을 먼저 선택하세요.":selected.native
-    ?"재개는 원래 대화를 열고, 인수는 새 대화에서 요약과 위임을 이어받습니다."
+    ?"재개는 원래 대화, 인수는 새 대화로 열립니다. 둘 다 위임 회신을 이어받습니다."
     :"원래 대화를 확인할 수 없어 저장된 기록과 위임을 새 메인에 전달합니다.";
   const choice=([id,label])=>{
     const resume=selected?.native && selected.provider===id;

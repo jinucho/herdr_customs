@@ -55,11 +55,19 @@ function sessionMenu(view,roles,mode,t) {
     .on_click(action(view,fn))
     .child(h_flex().w_full().items_center().gap(9)
       .when(Boolean(glyph),el=>el.child(icon(glyph,15,t.muted))).child(label));
-  return v_flex().w(210).p(5).gap(3).rounded(8).bg(t.popover).border_1().border_color(t.border)
+  const resume=(id,label)=>control("main-resume-"+id,t).h(30).px(7).text_size(12)
+    .accessibility_label(label+" 대화만 재개").tooltip(label+" 대화 목록 열기 · 기존 위임의 회신 대상 유지")
+    .on_click(action(view,cx=>id==="agy"?view.openPicker("agy-history"):view.launch(roles[0],cx,id)))
+    .child(label);
+  return v_flex().w(218).p(5).gap(3).rounded(8).bg(t.popover).border_1().border_color(t.border)
     .when(mode.fold,el=>el.children(roles.slice(1).map(role=>
       item("alt-"+role.id,role.label+" 세션 열기",cx=>view.launch(role,cx),glyphs[role.id]))).child(rule(t)))
     .child(item("main-model-once","이번만 모델 선택…",()=>view.openPicker("once"),"square-pen"))
-    .child(item("main-takeover","메인 작업 이어가기…",()=>view.openPicker("takeover"),"layers"));
+    .child(item("main-takeover","메인 작업 이어가기…",()=>view.openPicker("takeover"),"layers"))
+    .child(rule(t))
+    .child(div().px(9).pt(5).text_size(11.5).text_color(t.muted).child("대화만 재개 (Resume)"))
+    .child(h_flex().w_full().justify_between().items_center()
+      .child(resume("claude","Claude Code")).child(resume("codex","Codex")).child(resume("agy","agy")));
 }
 
 function roleControl(view,role,target,mode,t,disabled) {
@@ -111,7 +119,7 @@ export function renderToolbar(view,roles,target) {
   const rows=["Claude","Codex","agy"].map(name=>view.quotaInfo(name));
   const primary=roleControl(view,roles[0],target,mode,t,disabled);
   const arrow=control("main-resume-trigger",t).w(29).px(0).rounded_l(0).disabled(disabled)
-    .accessibility_label("메인 세션 옵션").tooltip("이번만 모델 선택 · 메인 작업 이어가기")
+    .accessibility_label("메인 세션 옵션").tooltip("이번만 모델 선택 · 메인 작업 이어가기 · 대화만 재개 (Resume)")
     .child(icon("chevron-down",14,disabled?t.dim:t.foreground));
   const quota=control("usage",t).accessibility_label("잔여 한도와 TPS 리포트")
     .tooltip("잔여 한도 · 갱신 시각 · TPS 리포트")

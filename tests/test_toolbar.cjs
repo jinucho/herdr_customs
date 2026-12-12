@@ -40,9 +40,10 @@ test("width changes retain the five roles, resume, takeover and utilities",()=>{
     view.width=width;
     toolbar.renderToolbar(view,roles,{folder:"/test"});
     for(const {id} of roles) click((width<310 && id!=="main"?"alt-":"role-")+id);
-    for(const id of ["main-model-once",
-      "main-takeover","turn-tps-open","quota-refresh","role-model-settings-open"]) click(id);
-    assert.deepEqual(events,["main","code","planner","architect","reviewer","once","takeover","tps-report","refresh","models"]);
+    for(const id of ["main-model-once","main-takeover","main-resume-claude","main-resume-codex",
+      "main-resume-agy","turn-tps-open","quota-refresh","role-model-settings-open"]) click(id);
+    assert.deepEqual(events,["main","code","planner","architect","reviewer","once","takeover",
+      "claude","codex","agy-history","tps-report","refresh","models"]);
     assert.equal(buttons.get("session-menu").anchor,"top_left");
     assert.equal(buttons.get("quota-menu").anchor,"top_right");
   }
