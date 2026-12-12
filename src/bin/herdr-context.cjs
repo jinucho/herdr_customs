@@ -119,11 +119,13 @@ function snapshot(db,context,preview=false) {
   const note=db.prepare("SELECT created,summary FROM checkpoints WHERE context_id IN (SELECT value FROM json_each(?)) ORDER BY number DESC LIMIT 1").get(ids);
   const auto=db.prepare("SELECT provider,updated,summary FROM automatic_checkpoints WHERE context_id IN (SELECT value FROM json_each(?)) ORDER BY updated DESC LIMIT 1").get(ids);
   const rows=db.prepare(`SELECT w.id,w.role,w.work_key,w.child,w.provider,w.dispatch,w.title,
-      substr(q.task,1,360) AS task,r.number,r.kind,substr(r.body,1,280) AS excerpt,r.sent,r.read_at,r.applied_at
+      substr(q.task,1,360) AS task,r.number,r.kind,substr(r.body,1,280) AS excerpt,r.sent,r.read_at,r.applied_at,
+      CASE WHEN s.decision='keep' AND s.report=r.number THEN s.reason END AS followup
     FROM work w LEFT JOIN requests q ON q.ns=w.ns AND q.work_id=w.id AND q.dispatch=w.dispatch
+    LEFT JOIN worker_sessions s ON s.ns=w.ns AND s.id=w.id AND s.dispatch=w.dispatch
     LEFT JOIN reports r ON r.number=(SELECT max(number) FROM reports
       WHERE ns=w.ns AND work_id=w.id AND dispatch=w.dispatch)
-    WHERE w.context_id IN (SELECT value FROM json_each(?)) ORDER BY (r.number IS NULL OR r.read_at IS NULL) DESC,w.updated DESC`).all(ids);
+    WHERE w.context_id IN (SELECT value FROM json_each(?)) ORDER BY (followup IS NOT NULL) DESC,(r.number IS NULL OR r.read_at IS NULL) DESC,w.updated DESC`).all(ids);
   const lines=["# 메인 작업 인계"];
   if (note) lines.push("## 직접 저장한 요약 · "+new Date(note.created).toISOString(),note.summary);
   if (auto) lines.push("## 자동 기록 · "+auto.provider+" · "+new Date(auto.updated).toISOString(),
@@ -135,6 +137,7 @@ function snapshot(db,context,preview=false) {
   for (const row of rows) {
     const status = !row.number ? "회신 기록 없음" : row.applied_at ? "반영" : row.read_at ? "확인" : row.sent ? "전송·확인 전" : "전송 대기";
     const line = "- "+row.role+" / "+row.provider+" · "+(row.work_key || row.id)+" · "+row.id+" · "+row.dispatch+"회 · "+status+
+      (row.followup?"\n  보관 중 · "+row.followup+" · "+row.role+" --continue "+row.id:"")+
       "\n  "+(row.task || row.title)+(row.number ? "\n  #"+row.number+" "+row.kind+" "+row.excerpt : "");
     if (length+line.length>9000) break;
     lines.push(line);
@@ -169,6 +172,8 @@ function contextAction(db,ns,cwd,self,agent,action,options) {
     if (!source) throw Error("작업이 이전되었거나 프로젝트가 다릅니다. 목록을 새로 고치세요.");
     if(!listContexts(db,ns,cwd).some(r=>r.ticket===from))throw Error("작업 목록을 새로 고치세요.");
     consolidate(db,source);
+    db.prepare(`UPDATE worker_sessions SET batch=NULL WHERE ns=? AND id IN
+      (SELECT id FROM work WHERE ns=? AND context_id=?)`).run(ns,ns,source.id);
     db.prepare("UPDATE main_sources SET active=0 WHERE context_id=? AND provider!=?").run(source.id,agent.split(":")[0]);
     const claimed=db.prepare(`UPDATE main_contexts SET owner=?,owner_ms=?,agent=?,previous_ticket=ticket,
       ticket=?,updated=? WHERE id=? AND ticket=? RETURNING *`)

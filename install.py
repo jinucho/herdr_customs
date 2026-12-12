@@ -79,7 +79,7 @@ def install(source, dry_run, backend=False):
             compile(content, name, "exec")
         add(bin_dir / name, content, 0o755)
 
-    for name in ("herdr-activity.cjs", "herdr-autosave.cjs", "herdr-history.cjs", "herdr-policy.cjs",
+    for name in ("herdr-activity.cjs", "herdr-autosave.cjs", "herdr-history.cjs", "herdr-lifecycle.cjs", "herdr-policy.cjs",
                  "herdr-relay.cjs", "herdr-context.cjs", "herdr-work.cjs", "herdr_agy.py", "herdr_effort.py"):
         add(bin_dir / name, (source / "src/bin" / name).read_text(encoding="utf8"))
     tps = home / ".local/share/herdr/tps/bin"

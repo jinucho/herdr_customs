@@ -45,6 +45,7 @@ class InstallTest(unittest.TestCase):
                 self.assertEqual((app/"mods"/source.parent.name/source.name).read_bytes(),source.read_bytes())
             self.assertIn("windows-role.cjs",(app/"mods/role-launcher/main.js").read_text())
             self.assertIn("wsl.localhost",(app/"windows-role.cjs").read_text())
+            self.assertTrue((app/"herdr-lifecycle.cjs").is_file())
             self.assertEqual((app/"herdr-history.cjs").read_bytes(),(ROOT/"src/bin/herdr-history.cjs").read_bytes())
             for file in app.rglob("*.*js"):
                 self.assertNotRegex(file.read_text(), r"@[A-Z_]+@")
@@ -65,6 +66,7 @@ class InstallTest(unittest.TestCase):
                 install.install(ROOT,False,backend=True)
                 self.assertFalse((home/"app/mods").exists())
                 self.assertTrue((tools/"herdr-context.cjs").is_file())
+                self.assertTrue((tools/"herdr-lifecycle.cjs").is_file())
                 rules = (ROOT/"src/roles/worker-rules.md").read_text().strip()
                 for role in install.ROLES:
                     template = (home/".config/herdr-core/templates"/(role+".md")).read_text()

@@ -13,7 +13,7 @@
 | 첫 설치용 모델과 실행 명령 | [roles/defaults.json](../src/roles/defaults.json) |
 | 세션 시작과 재개 | [macOS·WSL 실행기](../src/bin/herdr-role-session), [Windows 네이티브 실행기](../src/bin/windows-role.cjs) |
 | 역할별 권한과 CLI 옵션 | [herdr-policy.cjs](../src/bin/herdr-policy.cjs) |
-| 위임·회신·결과 문서 | [위임 처리](../src/bin/herdr-work.cjs), [세션별 중계](../src/bin/herdr-relay.cjs), [문서와 보고 도구](../src/bin/herdr-document.cjs) |
+| 위임·회신·결과 문서 | [위임 처리](../src/bin/herdr-work.cjs), [보관과 정리](../src/bin/herdr-lifecycle.cjs), [세션별 중계](../src/bin/herdr-relay.cjs), [문서와 보고 도구](../src/bin/herdr-document.cjs) |
 | 메인 작업 이어가기와 자동 기록 | [기존 메인 대화 연결](../src/bin/herdr-history.cjs), [인수·조회](../src/bin/herdr-context.cjs), [대화 식별과 갱신](../src/bin/herdr-autosave.cjs), [기록 추출](../src/bin/herdr-activity.cjs) |
 | 모델 설정, 한도와 TPS 수집 | [역할별 모델](../src/bin/herdr-role-models), [한도](../src/bin/herdr-quota), [TPS](../src/bin/herdr-tps.cjs), [agy TPS](../src/bin/agy-tps.cjs) |
 | 공통 화면 | [도구 모음](../src/mods/shared/role-launcher/toolbar.js), [이어가기 창](../src/mods/shared/role-model-settings/takeover.js), [TPS 리포트](../src/mods/shared/tps-report/) |
@@ -67,7 +67,7 @@ node --test tests/*.cjs
 | --- | --- |
 | 설치 경로·병합·검증 실패 시 복원 | [test_install.py](../tests/test_install.py) |
 | 권한·실행기·중계 | [test_policy.cjs](../tests/test_policy.cjs) |
-| 회신·인수·자동 기록 | [test_history.cjs](../tests/test_history.cjs), [test_reports.cjs](../tests/test_reports.cjs), [test_autosave.cjs](../tests/test_autosave.cjs) |
+| 회신·인수·자동 기록 | [test_lifecycle.cjs](../tests/test_lifecycle.cjs), [test_history.cjs](../tests/test_history.cjs), [test_reports.cjs](../tests/test_reports.cjs), [test_autosave.cjs](../tests/test_autosave.cjs) |
 | 모델별 TPS 집계와 필터 | [test_tps.cjs](../tests/test_tps.cjs) |
 | 도구 모음·작업 이어가기 창 | [test_toolbar.cjs](../tests/test_toolbar.cjs), [test_takeover_ui.cjs](../tests/test_takeover_ui.cjs) |
 

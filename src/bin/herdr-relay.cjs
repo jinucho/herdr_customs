@@ -68,7 +68,7 @@ function validate(role, source, args) {
   if (![...childRoles,"list","results","checkpoint","contexts","continuations","context","takeover","ack"].includes(action)) throw Error("Invalid main delegation action");
   if (rest.length%2!==0) throw Error("Invalid delegation options");
   for (let i=0; i<rest.length; i+=2) {
-    if (!["--task","--continue","--cwd","--work-key","--from","--report","--state"].includes(rest[i])) throw Error("Invalid delegation option");
+    if (!["--task","--continue","--cwd","--work-key","--from","--report","--state","--keep","--finish","--new","--scope"].includes(rest[i])) throw Error("Invalid delegation option");
     if (rest[i]==="--cwd") {
       const rel = path.relative(source,fs.realpathSync.native(rest[i+1]));
       if (rel===".." || rel.startsWith(".."+path.sep) || path.isAbsolute(rel)) throw Error("다른 프로젝트에는 해당 공간의 메인에서 위임하세요.");

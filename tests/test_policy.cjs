@@ -139,6 +139,10 @@ test("agy host relays only Herdr requests bound to the role and project",t=>{
         assert.equal(send(["checkpoint","--task-file","task.txt"]).args.at(-1),"task with spaces");
         assert.equal(send(["takeover","--from","selected"]).args.at(-1),"selected");
         assert.equal(send(["ack","--report","7","--state","read"]).args.at(-1),"read");
+        assert.equal(send(["ack","--report","7","--state","read","--keep","review"]).args.at(-1),"review");
+        assert.equal(send(["ack","--report","7","--state","applied","--finish","passed"]).args.at(-1),"passed");
+        assert.equal(send(["list","--scope","mine"]).args.at(-1),"mine");
+        assert.equal(send(["code","--work-key","second","--new","independent","--task","x"]).args.at(-1),"x");
         assert.throws(()=>send(["contexts","--cwd",".."]),/프로젝트/);
         assert.throws(()=>send(["code","--cwd","..","--task","x"]),/프로젝트/);
       }else{
@@ -208,7 +212,7 @@ test("Windows role adapter passes the resolved command and environment to the na
   fs.mkdirSync(path.join(home,".local","bin"),{recursive:true});
   const claude=path.join(bin,"claude.exe"),codex=path.join(bin,"codex.exe");
   for(const file of [claude,codex,path.join(home,".local","bin","agy.exe")]) fs.writeFileSync(file,"");
-  for(const module of ["herdr-policy.cjs","herdr-relay.cjs","herdr-autosave.cjs","herdr-activity.cjs","herdr-work.cjs","herdr-context.cjs","herdr-history.cjs"])
+  for(const module of ["herdr-policy.cjs","herdr-relay.cjs","herdr-autosave.cjs","herdr-activity.cjs","herdr-work.cjs","herdr-context.cjs","herdr-history.cjs","herdr-lifecycle.cjs"])
     fs.copyFileSync(path.join(__dirname,"../src/bin",module),path.join(bin,module));
   const adapter=path.join(bin,"windows-role.cjs"), stub=path.join(bin,"capture.cjs");
   const values={TEMPLATES:bin,CLAUDE:claude,CODEX:codex};

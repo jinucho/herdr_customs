@@ -7,6 +7,7 @@ const {execFileSync} = require("node:child_process");
 const {DatabaseSync} = require("node:sqlite");
 
 const {migrate,ownerContext,contextAction} = require("./herdr-context.cjs");
+const lifecycle=require("./herdr-lifecycle.cjs");
 const contextCommands = ["contexts","context","checkpoint","takeover","ack"];
 const roles = ["code","planner","architect","reviewer"];
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -165,18 +166,20 @@ function delegatedCodex(argv,conversation,cwd) {
   if(process.platform==="win32") return [process.execPath,__filename,"--private-codex",privateDir,...argv];
   return ["/usr/bin/env","CODEX_HOME="+privateDir,"CODEX_SQLITE_HOME="+privateDir,...argv];
 }
-function codexHistory(cwd,id=null,legacyTask=null,verifiedRole=null,dirs=null) {
+function codexHistory(cwd,id=null,legacyTask=null,verifiedRole=null,dirs=null,requireFile=false) {
   const {main,privateDir}=homes();
   const matches=new Map();
   for(const dir of dirs || [...new Set([process.env.CODEX_SQLITE_HOME || main,main,privateDir])])
   for(const file of entries(dir).filter(e=>/^state_\d+\.sqlite$/.test(e.name))){
     const db=new DatabaseSync(path.join(dir,file.name),{readOnly:true});
     try {
-      const rows=db.prepare("SELECT id,cwd,first_user_message FROM threads WHERE source='cli' AND instr(first_user_message,?)>0")
+      const fields=requireFile?"id,cwd,first_user_message,rollout_path":"id,cwd,first_user_message";
+      const rows=db.prepare("SELECT "+fields+" FROM threads WHERE source='cli' AND instr(first_user_message,?)>0")
         .all("delegation_id: "+(id || ""));
       for(const r of rows) {
         let project;try{project=directory(r.cwd);}catch{continue;}
         if(project!==cwd || !uuid.test(r.id)) continue;
+        if(requireFile && (!r.rollout_path || !fs.statSync(r.rollout_path,{throwIfNoEntry:false})?.size))continue;
         let item=historyEntry(r.first_user_message);
         if(!item && legacyTask && verifiedRole && legacyTask.startsWith("delegation_id: "+id+"\n") &&
             r.first_user_message===legacyTask) item={id,role:verifiedRole,title:verifiedRole};
@@ -186,12 +189,13 @@ function codexHistory(cwd,id=null,legacyTask=null,verifiedRole=null,dirs=null) {
   }
   return [...matches.values()];
 }
-function claudeHistory(cwd,id=null) {
+function claudeHistory(cwd,id=null,session=null) {
   const dirs=path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(),".claude"),"projects");
   const matches=[];
   for(const project of entries(dirs).filter(e=>e.isDirectory())){
     const dir=path.join(dirs,project.name);
-    for(const f of entries(dir).filter(e=>e.isFile()&&uuid.test(e.name.replace(/\.jsonl$/,""))&&e.name.endsWith(".jsonl"))){
+    if(session && (!uuid.test(session) || !fs.existsSync(path.join(dir,session+".jsonl"))))continue;
+    for(const f of entries(dir).filter(e=>e.isFile()&&(!session || e.name===session+".jsonl")&&uuid.test(e.name.replace(/\.jsonl$/,""))&&e.name.endsWith(".jsonl"))){
       const fd=fs.openSync(path.join(dir,f.name),"r");
       try {
         // Only for explicit legacy adoption. Read initial records, never the full history.
@@ -303,7 +307,11 @@ function publishReport(db,ns,id,verify,kind,body,hc,requestId) {
       if(report.sent || report.read_at) return;
       checkTarget(hc,row);
       const age=dispatch===row.dispatch ? "" : " [이전 요청의 회신]";
-      hc(["send",row.parent,`[delegation_id: ${id}] [dispatch: ${dispatch}] [report: ${number}]${age} ${kind}\n${body}`]);
+      const instruction=!age && ["completed","document"].includes(kind) &&
+        db.prepare("SELECT 1 FROM sqlite_master WHERE name='worker_sessions'").get() &&
+        db.prepare("SELECT 1 FROM worker_sessions WHERE ns=? AND id=? AND dispatch=?").get(ns,id,dispatch)
+        ? "\n[Herdr] 확인 후 ack --report "+number+" --state read 또는 applied에 --keep '후속 작업' 또는 --finish '종료 근거'를 붙이세요. 재작업 가능성이 있으면 보관하고 "+row.role+" --continue "+id+" 로 잇습니다." : "";
+      hc(["send",row.parent,`[delegation_id: ${id}] [dispatch: ${dispatch}] [report: ${number}]${age} ${kind}\n${body}${instruction}`]);
       db.prepare("UPDATE reports SET sent=1 WHERE number=?").run(number);
     });
     return {delegation_id:id,number,dispatch,delivery:"submitted"};
@@ -327,20 +335,23 @@ function openLedger(store) {
   const db=new DatabaseSync(dbFile);
   try {
     db.exec("PRAGMA busy_timeout=15000");
-    if (db.prepare("PRAGMA user_version").get().user_version<3) tx(db,()=>{
-      db.exec(`
-      CREATE TABLE IF NOT EXISTS work(ns TEXT,id TEXT,role TEXT,cwd TEXT,work_key TEXT,title TEXT,provider TEXT,spec TEXT,
-      conversation TEXT,parent TEXT,parent_ms INTEGER,child TEXT,child_ms INTEGER,started INTEGER DEFAULT 0,updated INTEGER,
-      PRIMARY KEY(ns,id), UNIQUE(ns,cwd,role,work_key));
-      CREATE TABLE IF NOT EXISTS reports(number INTEGER PRIMARY KEY, ns TEXT NOT NULL,work_id TEXT NOT NULL,
-        dispatch INTEGER NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL,sent INTEGER NOT NULL DEFAULT 0,
-        UNIQUE(ns,work_id,dispatch,kind,body));`);
-      const columns=db.prepare("PRAGMA table_info(work)").all().map(c=>c.name);
-      if(!columns.includes("binding")) db.exec("ALTER TABLE work ADD COLUMN binding TEXT");
-      if(!columns.includes("parent_agent")) db.exec("ALTER TABLE work ADD COLUMN parent_agent TEXT");
-      if(!columns.includes("dispatch")) db.exec("ALTER TABLE work ADD COLUMN dispatch INTEGER NOT NULL DEFAULT 0");
-      migrate(db);
-      db.exec("PRAGMA user_version=3");
+    if (db.prepare("PRAGMA user_version").get().user_version<4) tx(db,()=>{
+      if(db.prepare("PRAGMA user_version").get().user_version<3) {
+        db.exec(`
+        CREATE TABLE IF NOT EXISTS work(ns TEXT,id TEXT,role TEXT,cwd TEXT,work_key TEXT,title TEXT,provider TEXT,spec TEXT,
+        conversation TEXT,parent TEXT,parent_ms INTEGER,child TEXT,child_ms INTEGER,started INTEGER DEFAULT 0,updated INTEGER,
+        PRIMARY KEY(ns,id), UNIQUE(ns,cwd,role,work_key));
+        CREATE TABLE IF NOT EXISTS reports(number INTEGER PRIMARY KEY, ns TEXT NOT NULL,work_id TEXT NOT NULL,
+          dispatch INTEGER NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL,sent INTEGER NOT NULL DEFAULT 0,
+          UNIQUE(ns,work_id,dispatch,kind,body));`);
+        const columns=db.prepare("PRAGMA table_info(work)").all().map(c=>c.name);
+        if(!columns.includes("binding")) db.exec("ALTER TABLE work ADD COLUMN binding TEXT");
+        if(!columns.includes("parent_agent")) db.exec("ALTER TABLE work ADD COLUMN parent_agent TEXT");
+        if(!columns.includes("dispatch")) db.exec("ALTER TABLE work ADD COLUMN dispatch INTEGER NOT NULL DEFAULT 0");
+        migrate(db);
+      }
+      lifecycle.migrate(db);
+      db.exec("PRAGMA user_version=4");
     });
     return db;
   } catch (error) {db.close();throw error;}
@@ -351,9 +362,9 @@ function run(args,config) {
   const hc=config.call || hcClient(config.hc);
   const [action,...rest]=args;
   if(["--help","-h"].includes(action) || rest.includes("--help") && rest.length===1)
-    return {new_or_followup:"ROLE --work-key KEY --task TEXT [--cwd DIR]",existing:"ROLE --continue DELEGATION_ID --task TEXT",
-      discover:"list [--cwd DIR]",results:"results --continue ID [--cwd DIR]",report:"report --request UUID MESSAGE",
-      context:"continuations [--cwd DIR] | contexts | context [--from TICKET] | takeover --from TICKET | checkpoint --task TEXT | ack --report N --state read|applied",role:roles};
+    return {new_or_followup:"ROLE --work-key KEY --task TEXT [--cwd DIR] [--new REASON]",existing:"ROLE --continue DELEGATION_ID --task TEXT",
+      discover:"list [--scope mine] [--cwd DIR]",results:"results --continue ID [--cwd DIR]",report:"report --request UUID --state completed|blocked MESSAGE",
+      context:"continuations [--cwd DIR] | contexts | context [--from TICKET] | takeover --from TICKET | checkpoint --task TEXT | ack --report N --state read|applied [--keep FOLLOWUP | --finish REASON]",role:roles};
   const relay=process.env.HERDR_ROLE_RELAY || process.env.HERDR_AGY_RELAY;
   if(relay) return require("./herdr-relay.cjs").request(relay,args);
   const namespace=process.env.HC_SESSION || "default";
@@ -377,11 +388,15 @@ function run(args,config) {
       throw Error("회신 대상 메인이 종료되었거나 다른 프로그램으로 바뀌었습니다. 현재 메인에서 같은 작업을 다시 위임하세요.");
     return hc(["send",target.address,text]);
   }
-  let requestId;
+  let requestId,kind="status";
   if(action==="report" && rest[0]==="--request"){
     rest.shift();
     requestId=rest.shift();
     if(!uuid.test(requestId||"")) throw Error("Invalid request ID");
+    if(rest[0]==="--state"){
+      rest.shift();kind=rest.shift();
+      if(!["completed","blocked"].includes(kind))throw Error("report --request UUID --state completed|blocked MESSAGE");
+    }
   }
   if(action==="report" && (!rest.length || !rest.join(" ").trim())) throw Error("Empty report");
   if(action==="report" && !fs.existsSync(dbFile)) {
@@ -410,10 +425,12 @@ function run(args,config) {
           if(found.length===1) hc(["label",self.address,"herdr.conversation="+found[0].session]);
         } catch(e) {console.error("대화 ID 저장 보류:",e.message);}
       }
-      return publishReport(db,namespace,id,r=>self.address===r.child && self.created_ms===r.child_ms,"status",rest.join(" "),hc,requestId);
+      return publishReport(db,namespace,id,r=>self.address===r.child && self.created_ms===r.child_ms,kind,rest.join(" "),hc,requestId);
     }
-    const contextOptions={contexts:[],context:["--from"],takeover:["--from"],checkpoint:["--task","--task-file"],ack:["--report","--state"]};
-    const o=options(rest,contextCommands.includes(action)?["--cwd",...contextOptions[action]]:undefined), launchDir=fs.realpathSync.native(o["--cwd"] || process.cwd()), cwd=directory(launchDir);
+    const contextOptions={contexts:[],context:["--from"],takeover:["--from"],checkpoint:["--task","--task-file"],ack:["--report","--state","--keep","--finish"]};
+    const allowed=contextCommands.includes(action)?["--cwd",...contextOptions[action]]:
+      action==="list"?["--cwd","--scope"]:roles.includes(action)?["--task","--task-file","--cwd","--work-key","--continue","--new"]:undefined;
+    const o=options(rest,allowed), launchDir=fs.realpathSync.native(o["--cwd"] || process.cwd()), cwd=directory(launchDir);
     if(contextCommands.includes(action)) {
       if (o["--task-file"]) {
         if (o["--task"]!==undefined) throw Error("Specify one checkpoint source");
@@ -422,7 +439,17 @@ function run(args,config) {
       const agent=agentIdentity(self);
       if (action==="takeover" && self.cwd && directory(self.cwd)!==cwd)
         throw Error("인수할 프로젝트에서 메인을 시작하세요.");
-      return tx(db,()=>contextAction(db,namespace,cwd,self,agent,action,o));
+      const reply=tx(db,()=>{
+        const receipt=contextAction(db,namespace,cwd,self,agent,action,o);
+        if(action!=="ack")return receipt;
+        return {...receipt,...lifecycle.decide(db,namespace,receipt.number,o)};
+      });
+      if(action==="ack" && reply.batch && config.hc && !config.call){
+        try {lifecycle.start(namespace,store,config.hc,reply.batch);}
+        catch {lifecycle.cancel(db,reply.batch);reply.session="kept";}
+        delete reply.batch;
+      }
+      return reply;
     }
     if(action==="results"){
       const row=byId(o["--continue"] || "");
@@ -431,7 +458,18 @@ function run(args,config) {
       return {delegation_id:row.id,provider:row.provider,child:row.child,dispatch:row.dispatch,requests,reports:reports(db,namespace,row.id)};
     }
     if(action==="list") {
-      const rows=db.prepare("SELECT id AS delegation_id,role,provider,work_key,title,updated,dispatch,parent,child FROM work WHERE ns=? AND cwd=? ORDER BY updated DESC").all(namespace,cwd);
+      if(o["--scope"]!==undefined && o["--scope"]!=="mine")throw Error("list --scope mine");
+      const mine=o["--scope"]==="mine";
+      const owner=mine && ownerContext(db,namespace,cwd,self,agentIdentity(self));
+      if(mine && !owner)return [];
+      const rows=db.prepare(`SELECT w.id AS delegation_id,w.role,w.provider,w.work_key,w.title,w.updated,w.dispatch,w.parent,w.child,
+        r.kind AS latest_report,r.number AS report_number,s.id IS NOT NULL AS managed,
+        CASE WHEN s.report=r.number THEN s.decision END AS decision,
+        CASE WHEN s.report=r.number THEN s.reason END AS session_reason,s.batch IS NOT NULL AS closing
+        FROM work w LEFT JOIN worker_sessions s ON s.ns=w.ns AND s.id=w.id AND s.dispatch=w.dispatch
+        LEFT JOIN reports r ON r.number=(SELECT max(number) FROM reports WHERE ns=w.ns AND work_id=w.id AND dispatch=w.dispatch)
+        WHERE w.ns=? AND w.cwd=? AND (? IS NULL OR w.context_id=?) ORDER BY w.updated DESC`).all(namespace,cwd,owner?.id??null,owner?.id??null);
+      if(mine)return rows;
       const known=new Set(rows.map(row=>row.delegation_id));
       for(const entry of [...codexHistory(cwd),...claudeHistory(cwd)]) {
         if(known.has(entry.id)) continue;
@@ -455,18 +493,23 @@ function run(args,config) {
     if(!fs.statSync(cwd).isDirectory() || !space || !task?.trim()) throw Error("Missing project, task or Herdr space");
     if(key!==undefined && !/^[\p{L}\p{N}][\p{L}\p{N}_.-]{0,95}$/u.test(key)) throw Error("Invalid work key");
     if(previous!==undefined && (!idPattern.test(previous) || key!==undefined)) throw Error("Use one existing delegation ID or a work key");
+    if(o["--new"]!==undefined && (!key || !o["--new"].trim() || o["--new"].length>240))
+      throw Error("별개 작업은 새 --work-key와 --new 뒤에 240자 이내의 이유를 지정하세요.");
     function terminals(id,all=false) {
       return hc(["ls",...(all?["--all"]:[]),"--label","herdr.delegation="+id]).terminals.map(t=>hc(["get",t.address]))
         .filter(t=>t.labels?.["herdr.role"]===action);
     }
     // Reserve the ID before launching. If the caller dies after hc run, a retry
     // finds the same terminal by label, even before the binding was committed.
+    const agent=agentIdentity(self);
     const id=tx(db,()=>{
       let row=previous?byId(previous):key?db.prepare("SELECT * FROM work WHERE ns=? AND cwd=? AND role=? AND work_key=?").get(namespace,cwd,action,key):null;
       if(row){
         if(row.cwd!==cwd || row.role!==action) throw Error("Work belongs to a different project or role");
+        if(o["--new"] && row.started)throw Error("이미 사용한 작업 키입니다. 별개 작업에는 새 키를 쓰세요.");
         return row.id;
       }
+      if(!previous && !o["--new"])lifecycle.checkNew(db,namespace,ownerContext(db,namespace,cwd,self,agent),action,hc);
       const id=previous || randomUUID().replaceAll("-","");
       const spec=config.prepare(action,"HERDR_INITIAL_TASK");
       if(spec.pop()!=="HERDR_INITIAL_TASK") throw Error("Invalid role launch specification");
@@ -493,13 +536,14 @@ function run(args,config) {
         .run(namespace,id,action,cwd,key??null,task.trim().split(/\r?\n/)[0].slice(0,140),provider,JSON.stringify(spec),conversation,started,Date.now());
       return id;
     });
-    const agent=agentIdentity(self);
     return tx(db,()=>{
       const row=byId(id);
       const context=ownerContext(db,namespace,cwd,self,agent,true);
       if (row.context_id && row.context_id!==context.id) {
         const old=db.prepare("SELECT previous_ticket FROM main_contexts WHERE id=?").get(row.context_id);
         if(old?.previous_ticket) throw Error("인수된 작업은 현재 소유 메인에서 이어가세요.");
+        if(db.prepare("SELECT 1 FROM worker_sessions WHERE ns=? AND id=? AND decision IS NOT NULL").get(namespace,id))
+          throw Error("다른 메인이 관리하는 세션입니다. 메인 작업 이어가기에서 위임을 먼저 인수하세요.");
       }
       const dispatch=row.dispatch+1;
       const requestId=randomUUID();
@@ -509,16 +553,24 @@ function run(args,config) {
       if(live.length>1 || (!live.length && matches.some(t=>t.state==="live")))
         throw Error("자식이 시작 중이거나 터미널 상태가 불명확합니다. 같은 작업으로 다시 확인하세요.");
       const mode=live.length?"reuse":row.started || matches.length?"resume":"new";
+      if(live.length && row.child) {
+        const active=live[0], tracked=db.prepare("SELECT instance FROM worker_sessions WHERE ns=? AND id=?").get(namespace,id);
+        if(tracked && (active.address!==row.child || active.created_ms!==row.child_ms ||
+          active.labels["herdr.instance"]!==tracked.instance || active.labels["herdr.work"]!==id ||
+          !agentIdentity(active)?.startsWith(row.provider+":") || (active.cwd && directory(active.cwd)!==cwd)))
+          throw Error("기존 담당 세션의 식별 정보가 달라졌습니다. 후속 요청을 보내지 않았습니다.");
+      }
       const liveBinding=live[0]?.labels?.["herdr.report-binding"] || row.binding;
       const useTools=row.provider!=="agy" && (!live.length || liveBinding);
       if (live.length && !db.prepare("SELECT 1 FROM requests WHERE ns=? AND work_id=? AND dispatch=?").get(namespace,id,row.dispatch))
         throw Error("이전 버전에서 열린 위임입니다. 현재 회신은 수신할 수 있습니다. 후속 요청은 자식을 닫고 같은 ID로 재개하세요.");
       const reporting=useTools
         ? "문서는 save_document, 문서 없는 완료·차단은 report_status 도구로 보고합니다. 두 도구에 이 요청의 request_id를 반드시 넣으세요. 같은 결과로 셸 report를 추가 실행하지 마세요."
-        : "완료·차단·후속 결과는 역할 지침의 위임 도구로 report --request "+requestId+" \"보고 내용\" 형태로 회신하세요.";
+        : "역할 지침의 위임 도구로 report --request "+requestId+" --state completed \"보고 내용\" 형태로 최종 회신하세요. 차단이면 completed 대신 blocked를 사용하세요.";
       const message=["메인에서 위임한 작업입니다.","delegation_id: "+id,"role: "+action,"herdr_work: "+id,
         "parent_terminal: "+self.address,"request_id: "+requestId,"dispatch: "+dispatch,"",task,"",reporting,require("./herdr-policy.cjs").scopeNote].join("\n");
       let child=live[0], conversation=row.conversation;
+      const instance=child?child.labels["herdr.instance"]:randomUUID();
       let token=liveBinding;
       if(child) {
         if(child.status?.kind==="permission" || child.status?.state==="blocked")
@@ -541,6 +593,7 @@ function run(args,config) {
           : ["/usr/bin/env",...Object.entries(launch.env).map(([k,v])=>k+"="+v)];
         hc(["run","--bg","--parent",self.address,"--outlive-parent","--no-notify","--name",action+"-"+id.slice(0,16),
           "--cwd",launch.cwd,"--label","herdr.space="+space,"--label","herdr.role="+action,"--label","herdr.delegation="+id,
+          "--label","herdr.instance="+instance,
           "--label","herdr.work="+id,...(token?["--label","herdr.report-binding="+token]:[]),
           "--",...envCommand,...command]);
         const active=terminals(id).filter(t=>t.state==="live");
@@ -552,6 +605,7 @@ function run(args,config) {
       db.prepare("UPDATE main_contexts SET updated=? WHERE id=?").run(Date.now(),context.id);
       db.prepare("UPDATE work SET started=1,context_id=?,parent=?,parent_ms=?,parent_agent=?,child=?,child_ms=?,conversation=?,binding=?,dispatch=dispatch+1,updated=? WHERE ns=? AND id=?")
         .run(context.id,self.address,self.created_ms,agent,child.address,child.created_ms,conversation,token,Date.now(),namespace,id);
+      if(uuid.test(instance) && child.labels["herdr.instance"]===instance)lifecycle.track(db,namespace,id,dispatch,instance);
       return {delegation_id:id,dispatch,request_id:requestId,work_key:row.work_key,role:action,mode,parent:self.address,child:child.address,
         pending_reports:reports(db,namespace,id,true),
         launch:{address:child.address},followup:action+" --continue "+id+" --task <후속 요청>",note:"작업 완료는 위임 ID와 요청 회차(dispatch)가 일치하는 회신으로 확인하세요."};
