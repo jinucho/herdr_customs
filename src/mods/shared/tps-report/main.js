@@ -156,14 +156,19 @@ export default class TpsReport extends View {
     const models=[...new Set(states.flatMap(s=>s.totals || []).filter(r=>r.provider===this.provider && r.model)
       .map(r=>r.model))].sort();
     const model=models.includes(this.models[this.provider])?this.models[this.provider]:null;
-    const allRows = states.flatMap(s => (s.rows || []).filter(r=>model && r.provider===this.provider
-      ?r.model===model:!r.position || r.position<=100).map(r => ({ ...r, host: s.host })));
-    const rows = (this.provider === "전체" ? allRows : allRows.filter(r => r.provider === this.provider))
-      .sort((a, b) => b.ended - a.ended);
+    const history = states.flatMap(s => (s.rows || []).map(r => ({ ...r, host: s.host })));
+    const allRows = history.filter(r => !r.position || r.position<=100);
+    const rowsFor = p => {
+      if (p==="전체") return allRows;
+      const selected=this.models[p];
+      if (selected && history.some(r=>r.provider===p && r.model===selected))
+        return history.filter(r=>r.provider===p && r.model===selected);
+      return allRows.filter(r=>r.provider===p);
+    };
+    const rows = rowsFor(this.provider).sort((a, b) => b.ended - a.ended);
     const pages = Math.max(1, Math.ceil(rows.length / pageSize));
     const page = Math.min(this.page, pages - 1);
     const visible = rows.slice(page * pageSize, (page + 1) * pageSize);
-    const countByProvider = p => (p === "전체" ? allRows.length : allRows.filter(r => r.provider === p).length);
     const rangeText = rows.length
       ? (page * pageSize + 1) + "–" + (page * pageSize + visible.length) + " / " + count(rows.length) + "턴"
       : "0턴";
@@ -191,7 +196,7 @@ export default class TpsReport extends View {
           .child(h_flex().px(3).py(3).rounded(6).bg(t.surface).gap(2)
             .children(["전체", ...providers].map(p => {
               const active = this.provider === p;
-              const title = p + " " + count(countByProvider(p));
+              const title = p + " " + count(rowsFor(p).length);
               return Button.new("filter-" + p).h(24).px(9).rounded(4).text_size(11.5)
                 .text_color(active ? t.accent : t.muted)
                 .when(active, b => b.bg(t.selected))

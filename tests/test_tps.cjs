@@ -58,6 +58,8 @@ test("model picker keeps independent filters, aggregates Windows and WSL by dura
     click("tps-model-1");
     assert.equal(view.page,0);
     assert.ok(text.includes("1–2 / 2턴"));
+    assert.ok(text.includes("전체 600"));
+    assert.ok(text.includes(provider+" 2"));
     assert.ok(text.includes("14.0"));
     assert.ok(text.includes("2턴 · 출력 42 토큰"));
   }
