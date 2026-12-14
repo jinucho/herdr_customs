@@ -47,6 +47,11 @@ class InstallTest(unittest.TestCase):
                 for name in ("mod.json","main.js"):
                     self.assertTrue((app/"mods"/mod/name).is_file())
             self.assertFalse((app/"mods/math-view").exists())
+            for name in ("wsl-home-menu","wsl-home-spaces"):
+                shell = (app/"mods"/name/"shell.js").read_text()
+                self.assertIn("powershell.exe",shell)
+                self.assertIn(str(home),shell)
+                self.assertIn("/home/test",shell)
             for source in (ROOT/"src/mods/shared").glob("*/*"):
                 self.assertEqual((app/"mods"/source.parent.name/source.name).read_bytes(),source.read_bytes())
             self.assertIn("windows-role.cjs",(app/"mods/role-launcher/main.js").read_text())

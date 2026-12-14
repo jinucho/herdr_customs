@@ -35,6 +35,13 @@ def install_windows(source, distro, dry_run, apply_files, add_desktop_ui):
     home, config, wsl_node = context
     hc = resolve("hc.exe", local/"Programs/herdr-core/hc.exe")
     desktop = resolve("herdr-app.exe",local/"Programs/herdr-app/herdr-app.exe")
+    # Prefer a stable PowerShell installation over the private copy bundled
+    # with the application running this installer.
+    windows = Path(os.environ.get("SystemRoot", "C:/Windows"))
+    powershell = next((str(p) for p in (
+        Path(os.environ.get("ProgramFiles", "C:/Program Files"))/"PowerShell/7/pwsh.exe",
+        local/"Microsoft/WindowsApps/pwsh.exe",
+    ) if p.is_file()), str(windows/"System32/WindowsPowerShell/v1.0/powershell.exe"))
     node = str(Path(resolve("node.exe")).resolve())
     codex_install = roaming/"npm/node_modules/@openai/codex"
     codex = resolve("codex.exe",*codex_install.glob("node_modules/@openai/codex-win32-*/vendor/*/bin/codex.exe"))
@@ -44,13 +51,16 @@ def install_windows(source, distro, dry_run, apply_files, add_desktop_ui):
     # Construct a full UNC name rather than assuming a Windows drive or WSL user.
     templates = "\\\\wsl.localhost\\"+distro+"\\"+"\\".join(PurePosixPath(config).parts[1:])+r"\herdr-core\templates"
     markers = dict(APP=desktop,HC=hc,NODE=node,PYTHON=sys.executable,APP_HOME=str(app),BIN=home+"/.local/bin",
-                   WSL_HOME=home,WSL_NODE=wsl_node,DISTRO=distro,TEMPLATES=templates,
+                   WSL_HOME=home,WIN_HOME=str(Path.home()),POWERSHELL=powershell,
+                   WSL_NODE=wsl_node,DISTRO=distro,TEMPLATES=templates,
                    WSL_TPS=home+"/.local/share/herdr/tps/bin/herdr-tps.cjs",CODEX=codex,CLAUDE=claude)
     files = {}
     def add(target, path):
         text = path.read_text(encoding="utf8")
         text = re.sub(r"@([A-Z_]+)@",lambda m:json.dumps(markers[m[1]],ensure_ascii=False)[1:-1],text)
         files[target] = (text.encode("utf8"),0o644)
+    for mod in ("wsl-home-menu", "wsl-home-spaces"):
+        add(app/"mods"/mod/"shell.js",source/"src/mods/windows/shell.js")
     mods, first = add_desktop_ui(files, source, app, "windows", markers)
     for name in ("herdr-document.cjs","herdr-context.cjs","herdr-work.cjs","herdr-activity.cjs","herdr-autosave.cjs","herdr-charts.cjs",
                  "herdr-history.cjs", "herdr-lifecycle.cjs","herdr-policy.cjs","herdr-relay.cjs","herdr-tps.cjs","agy-tps.cjs","windows-role.cjs"):

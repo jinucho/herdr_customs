@@ -1,6 +1,7 @@
 {
-  "version": "v1.11.0",
+  "version": "v1.11.1",
   "history": [
+    {"version": "v1.11.1", "notes": ["Windows의 + 메뉴가 현재 공간에 맞춰 PowerShell 또는 Ubuntu 터미널과 설치된 에이전트 표시", "새 공간과 작업 트리가 WSL에 고정되던 문제 수정"]},
     {"version": "v1.11.0", "notes": ["Claude Code·Codex·agy 응답에 포함된 Mermaid 차트를 옆 패널에 자동 표시", "재개한 대화의 예전 차트와 중복 출력 제외"]},
     {"version": "v1.10.0", "notes": ["Mermaid 차트를 터미널 옆 패널에서 열고 확대·축소하거나 넘겨 보기", "Windows, WSL, macOS의 역할 세션에서 같은 탭의 차트 패널 재사용"]},
     {"version": "v1.9.0", "notes": ["설정에서 새 버전 알림과 업데이트 관리", "설치 파일 진단과 이전 배포 버전 복귀", "Windows와 WSL의 버전 비교 및 설치 실패 시 복구"]},
