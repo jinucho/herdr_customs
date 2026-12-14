@@ -36,6 +36,9 @@ class InstallTest(unittest.TestCase):
                   patch.object(setup.subprocess, "run") as run):
                 setup.install_windows(ROOT, "Ubuntu", False, install.apply_files, install.add_desktop_ui)
             command = ["wsl.exe","-d","Ubuntu","--exec","python3","-B",paths[0],"--wsl-backend","--source-commit",paths[2]]
+            command += ["--windows-mermaid", sys.executable, str(app/"herdr-mermaid.py")]
+            self.assertTrue((home/".local/bin/herdr-mermaid.cmd").is_file())
+            self.assertTrue((app/"herdr-mermaid.cjs").is_file())
             run.assert_any_call(command+["--dry-run"],check=True)
             self.assertTrue(any(c.args[0][:-1] == command+["--transaction"] for c in run.call_args_list))
             self.assertEqual(install.updater.read(home/".local/state/herdr-customs/installed.json")["distro"],"Ubuntu")
@@ -201,9 +204,39 @@ class InstallTest(unittest.TestCase):
                     install.install(source,True)
                 self.assertIn("변경 예정 0개",preview.getvalue())
                 self.assertTrue((app/"mods/math-view/main.js").is_file())
+                self.assertTrue((app/"mods/mermaid-view/main.js").is_file())
+                self.assertTrue((tools/"herdr-mermaid.cjs").is_file())
+                install.subprocess.run([tools/"herdr-mermaid","--help"],stdout=install.subprocess.DEVNULL,check=True)
                 self.assertEqual(install.subprocess.run([tools/"herdr-math","--check"]).returncode, 0)
                 for mod in (app/"mods").glob("*/*.js"):
                     install.subprocess.run(["node","--input-type=module","--check"],input=mod.read_bytes(),check=True)
+
+    def test_mermaid_input_and_panes(self):
+        import runpy
+        mod = runpy.run_path(str(ROOT/"src/bin/herdr-mermaid"), run_name="herdr_mermaid_test")
+        parse = mod["diagrams"]
+        self.assertEqual(parse("flowchart LR\nA-->B\n"), ["flowchart LR\nA-->B"])
+        md = "~~~md\n```mermaid\nignore\n```\n~~~\n```Mermaid\n한글\n```\n~~~mermaid\nsecond\n~~~"
+        self.assertEqual(parse(md, True), ["한글", "second"])
+        for bad in ("plain", "```mermaid\nA", "```mermaid\n```"):
+            with self.assertRaises(ValueError):
+                parse(bad, True)
+        tabs = [{"id":"wsl/tb1", "terminals":[{"terminal":"wsl/t1","pane":"wsl/p1","sub_agents":["wsl/t2"]}]}]
+        self.assertEqual(mod["locate"]([dict(tabs=tabs)], "wsl/t2"), ("wsl/tb1", "wsl/p1"))
+        with self.assertRaises(ValueError):
+            mod["locate"]([dict(tabs=tabs)], "t1")
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp)/"charts.json"
+            calls = []
+            def app(cmd, action=None, args=None):
+                calls.append(action)
+                if cmd == "status":
+                    return {"focused_pane":"p2" if "pane.split" in calls else "p1"}
+                return {"pane":"p2"}
+            self.assertEqual(mod["show"](app,"p1",manifest), ("p2","열림"))
+            self.assertIn("pane.focus",calls)
+            self.assertEqual(mod["show"](app,"p1",manifest), ("p2","갱신"))
+            self.assertEqual(calls.count("pane.split"),1)
 
     def test_math_markdown_split(self):
         import runpy

@@ -84,3 +84,18 @@ Windows 앱에서는 WSL 홈으로 새 공간이나 탭을 열 수 있습니다.
 ## 수식 보기
 
 macOS에서 `herdr-math 파일.md`를 실행하면 현재 터미널 옆에 수식 패널이 열립니다. Markdown의 인라인 수식은 `$…$`, 블록 수식은 `$$…$$`로 씁니다. TeX Live의 `latex`와 `dvisvgm`이 없으면 수식 원문이 표시됩니다.
+
+## Mermaid 차트 보기
+
+Windows PowerShell, WSL Ubuntu, macOS의 Herdr 터미널에서 실행하세요. 새 역할 세션에 “이 흐름을 Mermaid로 보여 줘”라고 요청해도 됩니다.
+
+```sh
+herdr-mermaid "설계 문서.md"
+herdr-mermaid 흐름도.mmd
+```
+
+오른쪽 패널에 Markdown의 `mermaid` 코드 블록만 표시합니다. **‹ ›**로 차트를 넘기고 **− +**로 확대·축소합니다. 배율을 누르면 100%로 돌아가며 **맞춤**을 누르면 패널 크기에 맞춥니다. 파일을 수정한 뒤 명령을 다시 실행하면 같은 탭의 패널이 갱신됩니다. 문법 오류가 있으면 오류가 난 차트 번호를 알리고 이전 그림을 유지합니다.
+
+첫 사용 때 npm에서 Mermaid와 Playwright Core를 내려받아 무결성을 확인합니다. 이후에는 설치된 Edge 또는 Chrome으로 로컬에서 그립니다. Mac에서는 응용 프로그램 폴더에 Chrome이나 Edge가 필요합니다. 다른 위치라면 데스크톱의 `HERDR_MERMAID_BROWSER` 환경 변수에 실행 파일 경로를 지정하세요. WSL에서는 Windows의 렌더러를 공유합니다. 외부 이미지나 링크는 불러오지 않습니다.
+
+그림과 제목은 Herdr 앱 설정 폴더의 `mermaid-view/`에 저장됩니다. 차트는 문서당 최대 32개입니다. 실행 파일을 찾지 못하면 macOS·WSL에서는 `"$HOME/.local/bin/herdr-mermaid"`, PowerShell에서는 `& "$HOME/.local/bin/herdr-mermaid.cmd"`로 실행하세요.

@@ -35,6 +35,7 @@ function prepare(role, task, resume = null, selection = null, conversation = nul
   if (!model) throw Error("Missing role model");
   let prompt = raw.slice(split+5).trim()
     .replaceAll("WSL의 ","Windows PowerShell에서 ")
+    .replaceAll('"$HOME/.local/bin/herdr-mermaid"', '& "@PYTHON@" -B -X utf8 "@APP_HOME@\\herdr-mermaid.py"')
     .replaceAll('"$HOME/.local/bin/herdr-delegate"', "& "+delegateCommand)
     .replaceAll('"@BIN@/herdr-delegate"', "& "+delegateCommand)
     .replaceAll("@BIN@/herdr-delegate", "& "+delegateCommand);

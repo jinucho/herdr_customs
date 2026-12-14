@@ -56,10 +56,15 @@ def install_windows(source, distro, dry_run, apply_files, add_desktop_ui):
                  "herdr-history.cjs", "herdr-lifecycle.cjs","herdr-policy.cjs","herdr-relay.cjs","herdr-tps.cjs","agy-tps.cjs","windows-role.cjs"):
         add(app/name,source/"src/bin"/name)
     add(app/"herdr-quota.py",source/"src/bin/herdr-quota")
+    add(app/"herdr-mermaid.py",source/"src/bin/herdr-mermaid")
+    add(app/"herdr-mermaid.cjs",source/"src/bin/herdr-mermaid.cjs")
+    launcher = Path.home()/".local/bin/herdr-mermaid.cmd"
+    files[launcher] = (f'@echo off\r\nchcp 65001 >nul\r\n"{sys.executable}" -B -X utf8 "{app/"herdr-mermaid.py"}" %*\r\n'.encode("utf8"), 0o644)
     commit = updater.add_release(files, source, "windows",
                                  dict(hc=hc, desktop=desktop, node=node, codex=codex, claude=claude),
                                  app, distro)
-    backend = prefix + ["python3", "-B", script, "--wsl-backend", "--source-commit", commit]
+    backend = prefix + ["python3", "-B", script, "--wsl-backend", "--source-commit", commit,
+                        "--windows-mermaid", sys.executable, str(app/"herdr-mermaid.py")]
     def verify():
         subprocess.run([node,"-e","require(process.argv[1])",str(app/"herdr-autosave.cjs")],check=True,timeout=20)
         adapter=str(app/"windows-role.cjs")

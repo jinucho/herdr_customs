@@ -15,8 +15,8 @@ from src.bin import customs_update as updater
 
 ROLES = ("main", "code", "planner", "architect", "reviewer")
 MODS = {
-    "macos": ("role-launcher", "role-model-settings", "tps-report", "math-view"),
-    "windows": ("role-launcher", "role-model-settings", "wsl-home-tabs", "wsl-home-spaces", "wsl-home-menu", "tps-report"),
+    "macos": ("role-launcher", "role-model-settings", "tps-report", "math-view", "mermaid-view"),
+    "windows": ("role-launcher", "role-model-settings", "wsl-home-tabs", "wsl-home-spaces", "wsl-home-menu", "tps-report", "mermaid-view"),
 }
 SHARED_UI = {"role-launcher": ("toolbar.js",), "role-model-settings": ("takeover.js", "updates.js")}
 
@@ -44,7 +44,7 @@ def atomic(dest, data, mode):
         temp.unlink(missing_ok=True)
 
 
-def install(source, dry_run, backend=False, transaction=None, commit=None):
+def install(source, dry_run, backend=False, transaction=None, commit=None, windows_mermaid=None):
     if sys.version_info < (3, 11):
         raise ValueError("Python 3.11 이상이 필요합니다.")
     home = Path.home()
@@ -71,8 +71,10 @@ def install(source, dry_run, backend=False, transaction=None, commit=None):
     add(bin_dir / "herdr_local.py", "\n".join(local)+"\n")
     # herdr-math draws into a pane of this machine's window, so the WSL backend skips it.
     for name in ("herdr-role-session", "herdr-role-models", "herdr-codex-catalog",
-                 "herdr-quota", "herdr-delegate", "herdr-document.cjs", *(() if backend else ("herdr-math",))):
+                 "herdr-quota", "herdr-delegate", "herdr-document.cjs", "herdr-mermaid", *(() if backend else ("herdr-math",))):
         content = (source / "src/bin" / name).read_text(encoding="utf8")
+        if name == "herdr-mermaid" and backend and windows_mermaid:
+            content = content.replace("WINDOWS = None", f"WINDOWS = {windows_mermaid!r}")
         if name != "herdr-document.cjs":
             # /bin/sh trampoline also works with spaces in the Python path.
             python = shlex.quote(sys.executable)
@@ -115,6 +117,7 @@ def install(source, dry_run, backend=False, transaction=None, commit=None):
 
     mods = ()
     if not backend:
+        add(bin_dir/"herdr-mermaid.cjs", (source/"src/bin/herdr-mermaid.cjs").read_text(encoding="utf8"))
         markers = dict(APP=tools["herdr-app"], HC=tools["hc"], BIN=str(bin_dir), TPS=str(tps/"collect"))
         mods, first_install = add_desktop_ui(files, source, app, "macos", markers)
 
@@ -260,7 +263,7 @@ def add_desktop_ui(files, source, app, platform, markers):
         for name in names:
             files[app/"mods"/mod/name] = ((root/"shared"/mod/name).read_bytes(), 0o644)
     for mod in MODS[platform]:
-        folder = root / ("shared" if mod == "tps-report" else platform) / mod
+        folder = root / ("shared" if mod in ("tps-report", "mermaid-view") else platform) / mod
         for name in ("main.js", "mod.json"):
             code = render(folder / name)
             files[app/"mods"/mod/name] = (code.encode("utf8"), 0o644)
@@ -285,6 +288,7 @@ if __name__ == "__main__":
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--wsl-distro", default="Ubuntu")
     parser.add_argument("--wsl-backend", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--windows-mermaid", nargs=2, help=argparse.SUPPRESS)
     parser.add_argument("--transaction", help=argparse.SUPPRESS)
     parser.add_argument("--source-commit", help=argparse.SUPPRESS)
     parser.add_argument("--restore-wsl", help=argparse.SUPPRESS)
@@ -297,7 +301,7 @@ if __name__ == "__main__":
         elif args.restore_wsl and args.wsl_backend and not args.dry_run:
             restore_backend(args.restore_wsl)
         elif sys.platform == "darwin" or args.wsl_backend:
-            install(source, args.dry_run, args.wsl_backend, args.transaction, args.source_commit)
+            install(source, args.dry_run, args.wsl_backend, args.transaction, args.source_commit, args.windows_mermaid)
         else:
             raise ValueError("Windows + WSL에서는 Windows에서 install.py를 실행하세요.")
     except (ValueError, OSError, subprocess.SubprocessError) as error:
