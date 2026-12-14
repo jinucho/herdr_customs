@@ -7,12 +7,12 @@ function fixture() {
     .replace(/^import .*$/gm,"").replace(/^export (default )?/gm,"");
   const actions=[], rows=new Map(), queries=[], cache={};
   const spaces=[{id:"wsl/s1",machine:"wsl"},{id:"s2",machine:null,active:true},{id:"wsl/s3",machine:"wsl"}];
-  let keydown;
+  let keydown,focus;
   const el=new Proxy({},{get:(_,key)=>(...args)=>{
     if(key==="on_key_down")keydown=args[0];
     return el;
   }});
-  const env={spaces:()=>spaces,panes:()=>[{focused:true,cwd:"work"}],theme:()=>({}),
+  const env={spaces:()=>spaces,focused:()=>focus,panes:()=>[{focused:true,cwd:"work"}],theme:()=>({}),
     View:class{},svg:()=>el,image:()=>el,div:()=>el,v_flex:()=>el,h_flex:()=>el,
     knownAgents:({on})=>new Promise(resolve=>queries.push({on,resolve})),
     shared:k=>cache[k],setShared:(k,v)=>cache[k]=v,props:()=>({}),closeOverlay(){},
@@ -24,7 +24,7 @@ function fixture() {
   menu.init({},cx);
   menu.row=(id,icon,name,action,hint)=>{rows.set(id,{name,action,hint});return el;};
   return {actions,queries,rows,render(){rows.clear();menu.render(cx);},click:id=>rows.get(id).action(),
-    select:id=>spaces.forEach(s=>s.active=s.id===id),key:()=>keydown({modifiers:{},key:"1"})};
+    focus:value=>{focus=value;},select:id=>spaces.forEach(s=>s.active=s.id===id),key:()=>keydown({modifiers:{},key:"1"})};
 }
 
 for (const windows of [true,false]) test((windows?"Windows":"WSL")+" + uses only the active space",async ()=>{
@@ -33,8 +33,23 @@ for (const windows of [true,false]) test((windows?"Windows":"WSL")+" + uses only
   f.render();
   assert.equal(f.rows.get("terminal").name,windows?"PowerShell":"Ubuntu (WSL)");
   assert.equal(f.rows.get("terminal").hint,folder);
+  const cwd=windows?"D:\\한글 작업\\repo":"/mnt/d/한글 작업/repo";
+  f.focus({space,terminal:windows?"t2":"wsl/t2",cwd});
+  f.render();
+  assert.equal(f.rows.get("terminal").hint,cwd);
   f.click("terminal");
-  assert.deepEqual(f.actions.pop(),["tab.new",{space,folder,...(windows?{argv:["@POWERSHELL@","-NoLogo"]}:{})}]);
+  const [cmd,tab]=f.actions.pop();
+  assert.equal(cmd,"tab.new");
+  assert.equal(tab.space,space);
+  assert.ok(!("folder" in tab),"let Herdr inherit the focused directory at click time");
+  if(windows) {
+    assert.deepEqual(tab.argv.slice(0,4),["@POWERSHELL@","-NoLogo","-NoExit","-Command"]);
+    assert.match(tab.argv[4],/LocationChangedAction/);
+    assert.ok(!tab.argv[4].includes(cwd));
+  } else assert.ok(!("argv" in tab));
+  f.focus({space:"other",terminal:"t3",cwd:"wrong"});
+  f.render();
+  assert.equal(f.rows.get("terminal").hint,folder);
   f.click("space");
   const [,target]=f.actions.pop();
   assert.equal(target.machine,windows?"":"wsl");

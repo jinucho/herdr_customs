@@ -54,7 +54,7 @@ cd herdr_customs
 ```sh
 git status --short
 git fetch origin --tags
-git switch --detach v1.11.1
+git switch --detach v1.11.2
 ```
 
 <details>

@@ -1,7 +1,7 @@
 // Modified from Herdr App v0.1.15 for WSL home navigation. See THIRD_PARTY.md.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, shared, setShared } from "herdr";
+import { theme, spaces, focused, panes, knownAgents, run, openOverlay, closeOverlay, props, shared, setShared } from "herdr";
 import { activeMachine, shell, newSpace } from "./shell.js";
 
 const KNOWN = "new-menu.agents";
@@ -15,7 +15,9 @@ function openTab(space, agent) {
   }
   run("tab.new", {
     space: space.id,
-    ...(folder ? { folder } : {}),
+    // Without an explicit folder Herdr inherits the focused pane's live
+    // directory and retries at home if the directory no longer exists.
+    ...(agent && folder ? { folder } : {}),
     ...(agent ? { name: agent.name, argv: agent.run } : argv ? { argv } : {})
   });
 }
@@ -55,6 +57,8 @@ export default class NewMenu extends View {
     const machine = activeMachine(space);
     if (machine !== this.machine) this.loadAgents(machine, cx);
     const terminal = shell(machine);
+    const current = focused();
+    const cwd = space && current?.space === space.id && current.terminal ? current.cwd : null;
     const installed = this.agents.filter(a => a.installed);
     const choices = this.failed ? installed : [...installed, ...this.agents.filter(a => !a.installed).slice(0, 2)];
     return v_flex().min_h(0).w_full().h(Math.min(491, 167 + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
@@ -66,7 +70,8 @@ export default class NewMenu extends View {
         closeOverlay(props().overlay);
         openTab(space, agent);
       })
-      .child(this.row("terminal", svg("icons/shell.svg").size(14), terminal.label, () => openTab(space), terminal.folder))
+      .child(this.row("terminal", svg("icons/shell.svg").size(14), terminal.label, () => openTab(space), cwd || terminal.folder)
+        .when(Boolean(cwd), el => el.tooltip(cwd)))
       .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent"))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .children(choices.map((a, i) => this.row(a.key, a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), a.name,
