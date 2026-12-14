@@ -51,9 +51,9 @@ function readPart(file,start,length) {
 function claudeSource(spec,root) {
   let id=spec.session;
   // The interactive resume picker selects its conversation after launch.
-  const pid=Number(spec.agent.split(":")[1]);
+  const pid=Number(spec.agent?.split(":")[1]);
   const record=path.join(root,"sessions",pid+".json");
-  if(!id && fs.existsSync(record)) {
+  if(!id && Number.isSafeInteger(pid) && fs.existsSync(record)) {
     const r=parse(fs.readFileSync(record,"utf8"));
     if(r?.pid===pid && sameFolder(r.cwd,spec.cwd) && uuid.test(r.sessionId)) id=r.sessionId;
   }
@@ -63,9 +63,10 @@ function claudeSource(spec,root) {
     .filter(file=>fs.existsSync(file) && fileWithin(projects,file));
   if(files.length===1)return {id,file:files[0]};
 }
+const generatedAlias=/^herdr-(?:main|planner|architect|reviewer|code)-[a-f0-9]{12}$/;
 function agySource(spec,root) {
   const explicit=uuid.test(spec.session);
-  if(!explicit && !/^herdr-main-[a-f0-9]{12}$/.test(spec.alias || ""))return;
+  if(!explicit && !generatedAlias.test(spec.alias || ""))return;
   const rows=select(path.join(root,"conversation_summaries.db"),db=>{
     const field=explicit?"conversation_id":"agent_name";
     const cols=db.prepare("PRAGMA table_info(conversation_summaries)").all().map(c=>c.name);
@@ -109,7 +110,14 @@ function codexSource(spec,dirs) {
         const roots=item?.type==="session_meta"?payload?.runtime_workspace_roots:
           item?.type==="turn_context"?payload?.sandbox_policy?.writable_roots:
           item?.type==="event_msg" && payload?.type==="thread_settings_applied"?payload.thread_settings?.runtime_workspace_roots:null;
-        return Array.isArray(roots) && roots.some(dir=>sameRelay(dir,spec.relay));
+        if(Array.isArray(roots) && roots.some(dir=>sameRelay(dir,spec.relay)))return true;
+        // A directly opened verification role uses a named permission profile
+        // instead of --add-dir. Its unique scratch directory is the binding.
+        if(spec.chartsOnly && item?.type==="turn_context") {
+          const rules=payload?.permission_profile?.file_system?.entries;
+          return Array.isArray(rules) && rules.some(r=>r.access==="write" && sameRelay(r.path?.path,spec.relay));
+        }
+        return false;
       });
       if(matched)found.set(id,{id,file});
     }
@@ -131,6 +139,7 @@ function advance(source,spec,state,final=false) {
     source.ino=stat.ino;
     source.offset=0;
     source.skip=false;
+    source.initialSize=stat.size;
   }
   if(source.offset===stat.size)return;
   const end=stat.size;
@@ -150,7 +159,7 @@ function advance(source,spec,state,final=false) {
       if(!source.skip) {
         const row=parse(data.toString("utf8",pos,nl));
         if(row && (spec.provider!=="claude" || (row.sessionId===source.id && sameFolder(row.cwd,spec.cwd))))
-          applyEvent(state,spec.provider,row);
+          applyEvent(state,spec.provider,row,final?null:spec.charts,source.offset+pos<source.initialSize);
       }
       source.skip=false;
       pos=Math.min(data.length,nl+1);
@@ -201,6 +210,13 @@ function isMain(info,spec) {
     (!info.labels["herdr.role"] || info.labels["herdr.role"]==="main");
 }
 
+function matchesTab(info,spec) {
+  if(!spec.chartsOnly)return isMain(info,spec);
+  return info?.state==="live" && info.address===spec.self.address && info.created_ms===spec.self.created_ms &&
+    sameFolder(info.cwd,spec.cwd) && info.labels?.["herdr.space"] && !info.labels["herdr.delegation"] &&
+    (!info.labels["herdr.role"] || info.labels["herdr.role"]===spec.role);
+}
+
 function followerIdentity(info,spec) {
   const agent=agentIdentity(info);
   if(agent || info.status?.app)return agent;
@@ -216,6 +232,11 @@ function followerIdentity(info,spec) {
 }
 
 function tick(db,spec,dirs,final=false) {
+  if(spec.chartsOnly) {
+    spec.source ||= locate(spec,dirs);
+    if(spec.source)advance(spec.source,spec,null,final);
+    return;
+  }
   const own=ownerContext(db,spec.ns,spec.cwd,spec.self,spec.agent);
   if(spec.bound && (own?.id!==spec.bound.id || own.ticket!==spec.bound.ticket))return "moved";
   if(spec.takeover && own?.previous_ticket!==spec.takeover)return "waiting";
@@ -245,7 +266,8 @@ function tick(db,spec,dirs,final=false) {
 async function follow(spec) {
   const hc=hcClient(spec.hc,spec.ns), dirs=roots();
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-  const db=openLedger(spec.store);
+  const db=spec.chartsOnly?null:openLedger(spec.store);
+  if(process.env.HERDR_MERMAID_AUTO!=="0")spec.charts=require("./herdr-charts.cjs").watcher(spec);
   let misses=0, failures=0, checkAt=0, unrecognized=0;
   try {
     for(;;) {
@@ -253,21 +275,26 @@ async function follow(spec) {
         let info;
         try {info=hc(["get",spec.self.address]);misses=0;}
         catch {if(++misses<3){await wait(1000);continue;}}
-        if(!isMain(info,spec))break;
-        const agent=followerIdentity(info,spec);
-        if(!agent && spec.agent && ++unrecognized<4) {await wait(1000);continue;}
-        if(!agent || !agent.startsWith(spec.provider+":")) {
-          if(spec.agent || Date.now()-spec.started>180000)break;
-          await wait(800);
-          continue;
+        if(!matchesTab(info,spec))break;
+        // Direct role tabs have per-launch identifiers even behind a sandbox
+        // wrapper. Only main checkpoints require an agent process identity.
+        if(!spec.chartsOnly) {
+          const agent=followerIdentity(info,spec);
+          if(!agent && spec.agent && ++unrecognized<4) {await wait(1000);continue;}
+          if(!agent || !agent.startsWith(spec.provider+":")) {
+            if(spec.agent || Date.now()-spec.started>180000)break;
+            await wait(800);
+            continue;
+          }
+          unrecognized=0;
+          if(spec.agent && agent!==spec.agent)break;
+          spec.agent=agent;
         }
-        unrecognized=0;
-        if(spec.agent && agent!==spec.agent)break;
-        spec.agent=agent;
         checkAt=Date.now()+10000;
       }
       try {
         if(tick(db,spec,dirs)==="moved")return;
+        if(spec.charts)void spec.charts.flush();
         failures=0;
       } catch {
         // A provider may rotate the file or lock its index during a write.
@@ -278,10 +305,11 @@ async function follow(spec) {
     }
     if(spec.agent)tick(db,spec,dirs,true);
   } finally {
-    db.close();
+    spec.charts?.close();
+    db?.close();
     // Only remove a generated per-launch alias after its CLI has exited.
     // Never remove the stable role definition or user modifications.
-    if(spec.aliasHash && /^herdr-main-[a-f0-9]{12}$/.test(spec.alias)) {
+    if(spec.aliasHash && generatedAlias.test(spec.alias)) {
       try {
         const file=aliasFile(spec.alias);
         if(aliasHash(file)===spec.aliasHash) {
@@ -303,7 +331,7 @@ function start(spec) {
   const self={address,created_ms:current.created_ms};
   const options={...spec,cwd:directory(spec.cwd),ns:process.env.HC_SESSION || "default",
     self,started:Date.now()};
-  if(!Number.isSafeInteger(self.created_ms) || !isMain(current,options))return;
+  if(!Number.isSafeInteger(self.created_ms) || !matchesTab(current,options))return;
   if(spec.alias)options.aliasHash=aliasHash(aliasFile(spec.alias));
   const child=spawn(process.execPath,[__filename,"--follow",JSON.stringify(options)],
     {detached:true,stdio:"ignore",windowsHide:true});

@@ -66,42 +66,55 @@ function file(state,name) {
      !/[\r\n\0]|(?:^|[\\/])(?:\.env\b|auth\.json|credentials\b)/i.test(name))
     remember(state,"files",clip(name,94),6);
 }
-function applyEvent(state,provider,row) {
+function applyEvent(state,provider,row,charts,initial=false) {
+  function request(value) {
+    charts?.newTurn();
+    if(state)user(state,value);
+  }
+  function answer(value,final) {
+    charts?.answer(value,row,initial);
+    if(state)assistant(state,value,final);
+  }
+  // Chart-only followers never build a checkpoint or track user requests.
+  if(!state && !charts)return;
   if(provider==="claude") {
     if(row.isMeta || row.isSidechain || row.isCompactSummary || row.isApiErrorMessage)return;
     const body=row.message?.content;
     if(row.type==="user") {
       if(Array.isArray(body) && body.some(p=>p.type==="tool_result"))return;
-      user(state,content(body));
+      request(content(body));
     } else if(row.type==="assistant") {
       const tools=Array.isArray(body)?body.filter(p=>p.type==="tool_use"):[];
-      for(const tool of tools) if(["Edit","Write","MultiEdit","NotebookEdit"].includes(tool.name))
+      if(state)for(const tool of tools) if(["Edit","Write","MultiEdit","NotebookEdit"].includes(tool.name))
         file(state,tool.input?.file_path || tool.input?.notebook_path);
       const stop=row.message?.stop_reason;
-      assistant(state,content(body),!tools.length && (stop===undefined || stop==="end_turn" || stop==="stop_sequence"));
+      answer(content(body),!tools.length && (stop===undefined || stop==="end_turn" || stop==="stop_sequence"));
     }
   } else if(provider==="agy") {
-    if(row.type==="USER_INPUT")user(state,row.content?.match?.(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/)?.[1] ?? row.content);
+    if(row.type==="USER_INPUT")request(row.content?.match?.(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/)?.[1] ?? row.content);
     if(row.type==="PLANNER_RESPONSE" && row.status==="DONE") {
-      for(const tool of row.tool_calls || []) {
+      if(state)for(const tool of row.tool_calls || []) {
         if(!["write_to_file","replace_file_content","multi_replace_file_content","edit_file","write_file"].includes(tool.name))continue;
         const args=tool.arguments || tool.args;
         file(state,args?.TargetFile || args?.path || args?.file_path);
       }
-      assistant(state,row.content,!row.tool_calls?.length);
+      answer(row.content,!row.tool_calls?.length);
     }
+  } else if(provider==="codex" && row.type==="response_item") {
+    const message=row.payload;
+    if(message?.type==="message" && message.role==="assistant")charts?.answer(content(message.content),row,initial);
   } else if(provider==="codex" && row.type==="event_msg") {
     const e=row.payload || {}, item=e.item || {};
-    if(e.type==="user_message") user(state,e.message);
-    if(e.type==="agent_message") assistant(state,e.message,e.phase==="final_answer");
-    if(e.type==="task_complete")assistant(state,e.last_agent_message,true);
+    if(e.type==="user_message") request(e.message);
+    if(e.type==="agent_message") answer(e.message,e.phase==="final_answer");
+    if(e.type==="task_complete")answer(e.last_agent_message,true);
     if(e.type==="item_completed") {
-      if(item.type==="UserMessage")user(state,content(item.content));
-      if(item.type==="AgentMessage")assistant(state,content(item.content),item.phase==="final_answer");
-      if(item.type==="FileChange" && Array.isArray(item.changes))
+      if(item.type==="UserMessage")request(content(item.content));
+      if(item.type==="AgentMessage")answer(content(item.content),item.phase==="final_answer");
+      if(state && item.type==="FileChange" && Array.isArray(item.changes))
         for(const change of item.changes)file(state,change.path);
     }
-    if(e.type==="patch_apply_end" && e.success)for(const name of Object.keys(e.changes || {}))file(state,name);
+    if(state && e.type==="patch_apply_end" && e.success)for(const name of Object.keys(e.changes || {}))file(state,name);
   }
 }
 function digest(state) {

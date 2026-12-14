@@ -159,11 +159,13 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
       delegate+" takeover --from "+takeover+
       "\n이 명령은 같은 메인에서 재시도해도 안전합니다. 실패하면 사유를 알리고 중단하세요. 성공하면 전달받은 목표, 진행 중인 위임과 미확인 결과, 다음 단계를 짧게 알려주세요. 이전 요청을 재실행하거나 새 위임을 시작하지 말고 기다리세요.");
   }
-  const monitoring=role==="main" && materialize && hc && process.env.HC_TERMINAL_ID && process.env.HERDR_AUTOSAVE!=="0";
+  const chartsOnly=role!=="main";
+  const monitoring=!hasTask && materialize && hc && process.env.HC_TERMINAL_ID &&
+    (chartsOnly ? process.env.HERDR_MERMAID_AUTO!=="0" : process.env.HERDR_AUTOSAVE!=="0");
   function monitor(binding) {
     if(!monitoring)return;
     try {
-      require("./herdr-autosave.cjs").start({provider,hc,store:ledger,cwd:source,takeover,...binding});
+      require("./herdr-autosave.cjs").start({provider,role,chartsOnly,hc,store:ledger,cwd:source,takeover,...binding});
     } catch {console.error("Herdr 자동 기록을 시작하지 못했습니다. 수동 checkpoint를 사용할 수 있습니다.");}
   }
   const option=key=>args.includes(key)?args[args.indexOf(key)+1]:undefined;
@@ -187,7 +189,7 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
     for (let i=0;i<args.length;i++) if (args[i].startsWith(prefix)) {
       args[i]=prefix+quote([...new Set([...JSON.parse(args[i].slice(prefix.length)),...Object.keys(env)])]);
     }
-    monitor({relay:env.HERDR_ROLE_RELAY});
+    monitor({relay:env.HERDR_ROLE_RELAY || scratch});
     if (role==="main") return {env,cwd:source,argv:[process.execPath,require.resolve("./herdr-relay.cjs"),
       role,source,env.HERDR_ROLE_RELAY,argv[0],...flags,...args,...tail]};
   } else {

@@ -8,6 +8,7 @@ const {openLedger,directory,tx}=require("../src/bin/herdr-work.cjs");
 const {contextAction}=require("../src/bin/herdr-context.cjs");
 const {roots,locate,isMain,tick,followerIdentity}=require("../src/bin/herdr-autosave.cjs");
 const {applyEvent,digest}=require("../src/bin/herdr-activity.cjs");
+const {watcher,blocks}=require("../src/bin/herdr-charts.cjs");
 
 function fixture(t) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"Herdr auto "));
@@ -29,6 +30,74 @@ function append(file,...rows){
 const claude=(sessionId,cwd,content,type="user")=>({type,sessionId,cwd,message:{content}});
 const codex=(type,text,phase)=>({type:"event_msg",payload:{type:"item_completed",item:{type,phase,content:[{type:"text",text}]}}});
 const agy=text=>({type:"USER_INPUT",content:"<USER_REQUEST>\n"+text+"\n</USER_REQUEST>\n<OTHER>skip</OTHER>"});
+
+const chart="flowchart LR\n사용자-->검토";
+const fenced="설명\n```Mermaid\n"+chart+"\n```\n끝";
+test("Only complete top-level Mermaid blocks reach the renderer",()=>{
+  assert.deepEqual(blocks("~~~~md\n"+fenced+"\n~~~~\n```mermaid\nunfinished"),[]);
+  assert.deepEqual(blocks(fenced+"\n~~~mermaid\nsecond\n~~~"),[chart,"second"]);
+});
+
+test("A resumed Claude tab ignores old diagrams, user examples, tools and partial writes",async t=>{
+  const {db,dirs,cwd,main}=fixture(t), spec=main("claude",8), id=randomUUID();
+  const file=path.join(dirs.claude,"projects","test",id+".jsonl");
+  const seen=[];
+  spec.session=id;
+  spec.charts=watcher(spec,async (s,b)=>{seen.push([s.self.address,b]);return true;});
+  const reply=claude(id,cwd,fenced,"assistant");
+  append(file,{...reply,timestamp:new Date(spec.started-10000).toISOString()},reply,claude(id,cwd,fenced));
+  tick(db,spec,dirs);
+  await spec.charts.flush();
+  append(file,claude(id,cwd,[{type:"tool_result",content:fenced}]),
+    claude(id,cwd,[{type:"thinking",thinking:fenced},{type:"tool_use",input:{content:fenced}}],"assistant"),
+    {...reply,isSidechain:true},claude(randomUUID(),cwd,fenced,"assistant"));
+  const line=Buffer.from(JSON.stringify(reply)+"\n");
+  fs.appendFileSync(file,line.subarray(0,-6));
+  tick(db,spec,dirs);
+  await spec.charts.flush();
+  assert.deepEqual(seen,[]);
+  fs.appendFileSync(file,line.subarray(-6));
+  tick(db,spec,dirs);
+  await spec.charts.flush();
+  assert.deepEqual(seen,[["t8",[chart]]]);
+  assert.doesNotMatch(JSON.stringify(spec.state),/flowchart/);
+});
+
+test("A directly opened role renders the first live reply without writing a main checkpoint",async t=>{
+  const {dirs,cwd,main}=fixture(t),spec=main("claude",12),id=randomUUID(),seen=[];
+  delete spec.agent;
+  spec.chartsOnly=true;
+  spec.session=id;
+  spec.charts=watcher(spec,async (_,b)=>{seen.push(b);return true;});
+  append(path.join(dirs.claude,"projects","test",id+".jsonl"),
+    {...claude(id,cwd,fenced,"assistant"),timestamp:new Date(spec.started+1).toISOString()});
+  tick(null,spec,dirs);
+  await spec.charts.flush();
+  assert.deepEqual(seen,[[chart]]);
+  assert.equal(spec.state,undefined);
+});
+
+test("Codex event mirrors and agy tool or thinking data do not produce extra diagrams",async ()=>{
+  const seen=[],spec={started:Date.now()};
+  const charts=watcher(spec,async (_,b)=>{seen.push(b);return true;});
+  const feed=async (cli,row)=>{
+    applyEvent(null,cli,row,charts);
+    await charts.flush();
+  };
+  await feed("codex",codex("UserMessage",fenced));
+  await feed("codex",{type:"response_item",payload:{type:"message",role:"developer",content:fenced}});
+  await feed("agy",{type:"PLANNER_RESPONSE",status:"DONE",thinking:fenced,tool_calls:[{arguments:{content:fenced}}]});
+  await feed("agy",{type:"PLANNER_RESPONSE",status:"RUNNING",content:fenced});
+  assert.deepEqual(seen,[]);
+  await feed("codex",codex("AgentMessage",fenced,"final_answer"));
+  await feed("codex",{type:"event_msg",payload:{type:"task_complete",last_agent_message:fenced}});
+  await feed("codex",{type:"response_item",payload:{type:"message",role:"assistant",content:[{type:"output_text",text:fenced}]}});
+  assert.deepEqual(seen,[[chart]]);
+  await feed("codex",codex("UserMessage","같은 차트 다시 표시"));
+  await feed("codex",codex("AgentMessage",fenced,"final_answer"));
+  await feed("agy",{type:"PLANNER_RESPONSE",status:"DONE",content:fenced.replace("검토","응답")});
+  assert.deepEqual(seen,[[chart],[chart],[chart.replace("검토","응답")]]);
+});
 
 test("Claude new/resume, partial writes, incremental saves and independent manual checkpoints",t=>{
   const {db,dirs,main,run,cwd}=fixture(t),spec=main("claude",42),session=randomUUID();

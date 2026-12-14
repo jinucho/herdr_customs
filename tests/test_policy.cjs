@@ -267,7 +267,12 @@ test("Windows role adapter passes the resolved command and environment to the na
         {cwd,env:{...env,HERDR_AUTOSAVE:"0"},encoding:"utf8",timeout:10000});
       assert.equal(off.status,0,off.stderr);
       assert.equal(JSON.parse(off.stdout).monitor,undefined);
-    }else assert.equal(launch.monitor,undefined);
+    }else {
+      assert.equal(launch.monitor.role,role);
+      assert.equal(launch.monitor.chartsOnly,true);
+      if(role==="planner")assert.ok(launch.argv.includes(launch.monitor.session));
+      if(role==="reviewer")assert.ok(launch.argv.includes(launch.monitor.alias));
+    }
     if(process.platform==="win32" && role==="planner") assert.ok(launch.argv.includes("--headless"));
   }
   for(const provider of ["claude","codex","agy"]) {

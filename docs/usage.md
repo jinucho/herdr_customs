@@ -87,7 +87,11 @@ macOS에서 `herdr-math 파일.md`를 실행하면 현재 터미널 옆에 수�
 
 ## Mermaid 차트 보기
 
-Windows PowerShell, WSL Ubuntu, macOS의 Herdr 터미널에서 실행하세요. 새 역할 세션에 “이 흐름을 Mermaid로 보여 줘”라고 요청해도 됩니다.
+Herdr 역할 버튼으로 열거나 재개한 Claude Code·Codex·agy 세션에서는 응답에 완성된 `mermaid` 코드 블록이 있으면 자동으로 옆 패널에 표시합니다. 원래 CLI가 출력한 텍스트는 그대로 남습니다. 차트를 직접 작성하는 역할은 파일을 패널에 열고 본문에는 요점만 씁니다.
+
+새 응답에만 적용하며 사용자 입력, 도구 결과, 백그라운드 위임 세션은 감지 대상에서 제외합니다. 업데이트 전에 열어 둔 세션은 역할 버튼으로 재개해야 합니다. 명령줄에서 직접 시작한 CLI에는 자동 감지가 붙지 않습니다. 역할 실행 환경에서 `HERDR_MERMAID_AUTO=0`이면 감지를 끕니다. 메인은 `HERDR_AUTOSAVE=0`일 때도 감지하지 않습니다.
+
+기존 파일을 직접 표시하려면 Windows PowerShell, WSL Ubuntu, macOS의 Herdr 터미널에서 실행하세요.
 
 ```sh
 herdr-mermaid "설계 문서.md"

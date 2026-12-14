@@ -52,7 +52,7 @@ def install_windows(source, distro, dry_run, apply_files, add_desktop_ui):
         text = re.sub(r"@([A-Z_]+)@",lambda m:json.dumps(markers[m[1]],ensure_ascii=False)[1:-1],text)
         files[target] = (text.encode("utf8"),0o644)
     mods, first = add_desktop_ui(files, source, app, "windows", markers)
-    for name in ("herdr-document.cjs","herdr-context.cjs","herdr-work.cjs","herdr-activity.cjs","herdr-autosave.cjs",
+    for name in ("herdr-document.cjs","herdr-context.cjs","herdr-work.cjs","herdr-activity.cjs","herdr-autosave.cjs","herdr-charts.cjs",
                  "herdr-history.cjs", "herdr-lifecycle.cjs","herdr-policy.cjs","herdr-relay.cjs","herdr-tps.cjs","agy-tps.cjs","windows-role.cjs"):
         add(app/name,source/"src/bin"/name)
     add(app/"herdr-quota.py",source/"src/bin/herdr-quota")

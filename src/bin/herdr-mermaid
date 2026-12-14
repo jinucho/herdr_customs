@@ -135,6 +135,7 @@ def main():
     parser.add_argument("--title")
     parser.add_argument("--terminal", default=os.getenv("HC_TERMINAL_ID"))
     parser.add_argument("--no-open", action="store_true", help="패널을 열지 않고 렌더링만 합니다.")
+    parser.add_argument("--charts-stdin", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     terminal = args.terminal
     if not args.no_open and not terminal:
@@ -145,14 +146,19 @@ def main():
     if len(data) > 4 * 1024 * 1024:
         raise ValueError("4 MiB 이하의 파일을 지정하세요.")
     title = args.title or (Path(args.file).name if args.file != "-" else "Mermaid")
-    charts = diagrams(data.decode("utf-8-sig"), Path(args.file).suffix.lower() in (".md", ".markdown"))
+    if args.charts_stdin:
+        charts = json.loads(data.decode("utf-8-sig"))
+        if not isinstance(charts, list) or not 1 <= len(charts) <= 32 or not all(isinstance(c, str) and c.strip() for c in charts):
+            raise ValueError("잘못된 Mermaid 입력입니다.")
+    else:
+        charts = diagrams(data.decode("utf-8-sig"), Path(args.file).suffix.lower() in (".md", ".markdown"))
     if WINDOWS:
         # Read Linux paths here, then forward UTF-8 over stdin to the host.
         python, script = WINDOWS
         exe = subprocess.check_output(["wslpath", "-u", python], text=True).strip()
-        cmd = [exe, "-X", "utf8", "-B", script, "--title=" + title]
+        cmd = [exe, "-X", "utf8", "-B", script, "--title=" + title, "--charts-stdin"]
         cmd += ["--no-open"] if args.no_open else ["--terminal=wsl/" + terminal.removeprefix("wsl/")]
-        raise SystemExit(subprocess.run(cmd, input=data).returncode)
+        raise SystemExit(subprocess.run(cmd, input=json.dumps(charts).encode()).returncode)
 
     info = json.loads((STATE / "installed.json").read_text(encoding="utf8"))
     tools = info["tools"]
@@ -181,6 +187,8 @@ def main():
     if result.returncode:
         raise ValueError(result.stderr.strip()[:600] or "차트를 그릴 수 없습니다.")
     items = json.loads(result.stdout)
+    if args.charts_stdin and not args.no_open and locate(app("ls")["spaces"], terminal) != (tab, pane):
+        raise ValueError("차트를 요청한 탭이 변경되었습니다.")
     for item in items:
         item["image"] = f"{MOD}/{folder.name}/{item['image']}"
     write(manifest, dict(id=run_id, title=title, charts=items))

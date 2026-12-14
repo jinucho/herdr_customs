@@ -17,7 +17,7 @@
 | 메인 작업 이어가기와 자동 기록 | [기존 메인 대화 연결](../src/bin/herdr-history.cjs), [인수·조회](../src/bin/herdr-context.cjs), [대화 식별과 갱신](../src/bin/herdr-autosave.cjs), [기록 추출](../src/bin/herdr-activity.cjs) |
 | 모델 설정, 한도와 TPS 수집 | [역할별 모델](../src/bin/herdr-role-models), [한도](../src/bin/herdr-quota), [TPS](../src/bin/herdr-tps.cjs), [agy TPS](../src/bin/agy-tps.cjs) |
 | 공통 화면 | [도구 모음](../src/mods/shared/role-launcher/toolbar.js), [이어가기 창](../src/mods/shared/role-model-settings/takeover.js), [TPS 리포트](../src/mods/shared/tps-report/) |
-| Mermaid 패널 | [입력과 탭 연결](../src/bin/herdr-mermaid), [브라우저 렌더러](../src/bin/herdr-mermaid.cjs), [패널 화면](../src/mods/shared/mermaid-view/) |
+| Mermaid 패널 | [응답 감지](../src/bin/herdr-charts.cjs), [입력과 탭 연결](../src/bin/herdr-mermaid), [브라우저 렌더러](../src/bin/herdr-mermaid.cjs), [패널 화면](../src/mods/shared/mermaid-view/) |
 | 플랫폼별 화면과 레이아웃 | [macOS 모드](../src/mods/macos/)와 [레이아웃](../src/layouts/macos.json), [Windows 모드](../src/mods/windows/)와 [레이아웃](../src/layouts/windows.json) |
 | 설치·백업·복원 | [설치 진입점](../install.py), [Windows와 WSL 연결](../windows/setup.py) |
 | 커스텀 업데이트 | [배포 버전과 이력](../src/release.json), [조회와 설치](../src/bin/customs_update.py), [알림](../src/mods/common/update-client.js), [설정 탭](../src/mods/shared/role-model-settings/updates.js) |
