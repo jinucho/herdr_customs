@@ -85,13 +85,31 @@ class UpdateTest(unittest.TestCase):
         tool = self.tools/"helper"
         tool.write_bytes(b"before")
         self.info.update(distro="Ubuntu-24.04", files={str(tool):update.digest(b"before")})
-        with patch.object(update,"inspect_wsl",return_value=["v1.8.0","c"*40,["backend.py"]]) as boundary:
+        with patch.object(update,"inspect_wsl",return_value=["v1.8.0","c"*40,["backend.py"],["main"]]) as boundary:
             diag = update.diagnose(self.info,{"minimum":{"Herdr":"1.0.0"}})
             boundary.assert_called_once_with("Ubuntu-24.04")
             self.assertEqual(diag["issues"],["WSL backend.py","WSL 버전 불일치"])
+            self.assertEqual(diag["reviews"],["main"])
             self.assertTrue(diag["conflicts"])
         tool.write_bytes(b"after")
         self.assertEqual(update.inspect_files(self.info),["helper"])
+
+    def test_local_and_wsl_diagnose_only_managed_body(self):
+        role = self.home/"templates/main.md"
+        role.parent.mkdir()
+        role.write_text("---\ncommand: old\n---\ninstructions\n")
+        self.info["files"][str(role)] = update.file_digest(role,role.read_bytes())
+        (self.root/"installed.json").write_bytes(update.encode(self.info))
+        role.write_bytes(b"---\ncommand: new\n---\ninstructions\n")
+        real = subprocess.check_output
+        def ubuntu(args, **opts):
+            return real([sys.executable, "-c", args[-1]], **opts)
+        with patch.object(subprocess,"check_output",side_effect=ubuntu):
+            self.assertEqual(update.inspect_files(self.info),[])
+            self.assertEqual(update.inspect_wsl("Ubuntu")[2],[])
+            role.write_text(role.read_text()+"edit\n")
+            self.assertEqual(update.inspect_files(self.info),["main.md"])
+            self.assertEqual(update.inspect_wsl("Ubuntu")[2],["main.md"])
 
     def test_windows_failure_reverts_only_matching_backend_transaction(self):
         script = "/mnt/c/한글/install.py"
@@ -146,13 +164,23 @@ class UpdateTest(unittest.TestCase):
             git("commit","-qm",tag)
             git("tag","-a",tag,"-m",tag)
             return dict(version=tag,commit=git("rev-parse","HEAD"))
+        # Recreate the pre-Mermaid baseline and the truncated local body which
+        # conflicted at exactly the point the next release inserts a new line.
+        prompt = repo/"src/roles/main.md"
+        full = prompt.read_text()
+        prior = "\n".join(line for line in full.splitlines() if "Mermaid" not in line)+"\n"
+        prompt.write_text(prior)
         first = release("v1.9.0")
         (self.root/"installed.json").unlink()
         subprocess.run([sys.executable,"-B",repo/"install.py"],cwd=repo,check=True,stdout=subprocess.DEVNULL)
         role = self.home/".config/herdr-core/templates/main.md"
-        role.write_text(role.read_text().replace("claude-opus-5-5","claude-sonnet-5-5")+"\nlocal prompt\n")
-        before = role.read_bytes()
-        second = release("v1.10.0")
+        header,_ = install.split_template(role.read_text())
+        header = header.replace("claude-opus-5-5","claude-sonnet-5-5 --effort high")
+        short = prior.split("\n## 같은 작업의 후속 위임")[0].rstrip()+"\n"
+        role.write_text(header+short.replace("현재 환경의", "이 Mac의").replace(
+            "## 사용자에게 보고", "local prompt\n\n## 사용자에게 보고"))
+        prompt.write_text(full)
+        second = release("v1.12.0")
         (repo/"install.py").write_text('raise RuntimeError("never use dirty checkout")')
         def cli(*args):
             proc = subprocess.run([sys.executable,"-I","-B",self.root/"customs_update.py",*args],
@@ -175,13 +203,18 @@ class UpdateTest(unittest.TestCase):
         result = finish()
         self.assertEqual(result["current"],second,result)
         self.assertEqual(result["previous"],first)
-        self.assertEqual(role.read_bytes(),before)
+        self.assertEqual(role.read_text(),header+full)
+        personal = self.home/".config/herdr-customs/instructions/main.md"
+        self.assertEqual(personal.read_text(),"local prompt\n")
+        self.assertEqual(cli("status")["reviews"],["main"])
         self.assertEqual(cli("status")["issues"],[])
+        self.assertEqual(len(list((self.root/"prompt-reviews").glob("main-*.diff"))),1)
         self.assertTrue(cli("rollback",*first.values())["running"])
         result = finish()
         self.assertEqual(result["current"],first,result)
         self.assertTrue(result["skipped"])
-        self.assertEqual(role.read_bytes(),before)
+        self.assertEqual(role.read_text(),header+prior)
+        self.assertEqual(personal.read_text(),"local prompt\n")
         git("tag","-f",second["version"],first["commit"])
         self.assertTrue(cli("install",*second.values())["running"])
         result = finish()

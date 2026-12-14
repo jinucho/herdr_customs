@@ -33,7 +33,17 @@ function prepare(role, task, resume = null, selection = null, conversation = nul
   if ((resume==="agy" || conversation) && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(conversation || "")) throw Error("이어갈 대화를 선택하세요.");
   const model = header.match(/^command:.*? --model ([a-z0-9.-]+)(?: |$)/m)?.[1];
   if (!model) throw Error("Missing role model");
-  let prompt = raw.slice(split+5).trim()
+  const pieces = [raw.slice(split+5).trim()];
+  for (const name of ["common",role]) {
+    const file = path.join(templates,"..","..","herdr-customs","instructions",name+".md");
+    try {
+      const note = fs.readFileSync(file,"utf8").replace(/\r\n/g,"\n").trim();
+      if (note) pieces.push("## 사용자 추가 지침 ("+name+")\n"+note);
+    } catch (e) {
+      if (e.code!=="ENOENT") throw e;
+    }
+  }
+  let prompt = pieces.join("\n\n")
     .replaceAll("WSL의 ","Windows PowerShell에서 ")
     .replaceAll('"$HOME/.local/bin/herdr-mermaid"', '& "@PYTHON@" -B -X utf8 "@APP_HOME@\\herdr-mermaid.py"')
     .replaceAll('"$HOME/.local/bin/herdr-delegate"', "& "+delegateCommand)

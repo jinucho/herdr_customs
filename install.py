@@ -12,6 +12,7 @@ import tempfile
 import re
 from datetime import datetime
 from src.bin import customs_update as updater
+from src.roles import templates
 
 ROLES = ("main", "code", "planner", "architect", "reviewer")
 MODS = {
@@ -92,27 +93,27 @@ def install(source, dry_run, backend=False, transaction=None, commit=None, windo
     roles_dir = source / "src/roles"
     defaults = json.loads((roles_dir / "defaults.json").read_text(encoding="utf8"))
     worker_rules = (roles_dir / "worker-rules.md").read_text(encoding="utf8").strip()
+    extras = {}
+    state = updater.state_dir()
     for role in ROLES:
         dest = config / "herdr-core/templates" / (role+".md")
-        base = home / ".local/state/herdr-customs/prompts" / (role+".md")
-        # Merge the complete prompt so local edits keep the same baseline.
+        base = state / "prompts" / (role+".md")
         incoming = (roles_dir / (role+".md")).read_text(encoding="utf8").strip()
         if role != "main":
             incoming += "\n\n" + worker_rules
         incoming += "\n"
         if dest.exists():
             header, body = split_template(dest.read_text(encoding="utf8"))
-            if base.exists():
-                body = merge_prompt(body, base.read_text(encoding="utf8"), incoming, role)
-            # First adoption retains an existing local prompt. Its next update is a three-way merge.
+            header = templates.refresh_command(header, tools, executable)
+            previous = base.read_text(encoding="utf8") if base.exists() else incoming
+            templates.migrate(role, body, previous, incoming, config, state, extras)
         else:
             settings = defaults[role]
             command = settings["command"].replace("@FRESH@", " --no-daemon" if fresh else "")
             for key in ("claude", "codex"):
                 command = command.replace("@"+key.upper()+"_CMD@", shlex.quote(tools[key]))
             header = "---\ndescription: "+settings["description"]+"\ncommand: "+command+"\n---\n"
-            body = incoming
-        add(dest, header+body, dest.stat().st_mode & 0o777 if dest.exists() else 0o644)
+        add(dest, header+incoming, dest.stat().st_mode & 0o777 if dest.exists() else 0o644)
         add(base, incoming, 0o600)
 
     mods = ()
@@ -122,6 +123,9 @@ def install(source, dry_run, backend=False, transaction=None, commit=None, windo
         mods, first_install = add_desktop_ui(files, source, app, "macos", markers)
 
     updater.add_release(files, source, "wsl" if backend else "macos", tools, app, commit=commit)
+
+    # Local notes and review diffs participate in backup/rollback, never in release hashes.
+    files.update(extras)
 
     def verify():
         subprocess.run([tools["node"],"-e","require(process.argv[1])",bin_dir/"herdr-autosave.cjs"],check=True,timeout=20)
@@ -234,7 +238,7 @@ def split_template(text):
     return match.groups()
 
 
-def merge_prompt(local, base, incoming, role):
+def merge_layout(local, base, incoming, role):
     if incoming == base or local == incoming:
         return local
     if local == base:
@@ -277,7 +281,7 @@ def manage_layout(files, target, source):
     incoming = source.read_text(encoding="utf8")
     text = target.read_text(encoding="utf8") if target.exists() else incoming
     if base.exists():
-        text = merge_prompt(text, base.read_text(encoding="utf8"), incoming, target.name)
+        text = merge_layout(text, base.read_text(encoding="utf8"), incoming, target.name)
     json.loads(text)
     files[target] = (text.encode("utf8"), 0o644)
     files[base] = (incoming.encode("utf8"), 0o600)

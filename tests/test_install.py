@@ -19,6 +19,36 @@ from windows import setup
 
 @unittest.skipIf(os.name == "nt", "Run this test in WSL or macOS")
 class InstallTest(unittest.TestCase):
+    def test_migration_preserves_notes_without_replaying_old_edits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = "rule\ncontext\nold line\nkeep\nremoved line\n"
+            local = "rule\nmy note\ncontext\nrewritten locally\nkeep\n"
+            new = "new rule\ncontext\nnew line\nkeep\nrestored\n"
+            notes = root/"herdr-customs/instructions/main.md"
+            notes.parent.mkdir(parents=True)
+            notes.write_text("existing\n")
+            extras = {}
+            install.templates.migrate("main",local,base,new,root,root,extras)
+            self.assertEqual(notes.read_text(),"existing\n")
+            self.assertEqual(extras[notes][0], b"existing\n\nmy note\n")
+            diff = next(p for p in extras if p.suffix == ".diff")
+            self.assertIn("+rewritten locally",extras[diff][0].decode())
+            self.assertIn("-removed line",extras[diff][0].decode())
+            notes.write_bytes(extras[notes][0])
+            repeat = {}
+            install.templates.migrate("main",local,base,new,root,root,repeat)
+            self.assertNotIn(notes,repeat)
+            self.assertEqual(extras[diff],repeat[diff])
+
+    def test_relocate_missing_cli_retains_role_options(self):
+        import shlex
+        for name in ("claude", "codex", "agy"):
+            options = '--model custom --effort high --name "with spaces"'
+            header = f"---\ncommand: '/missing folder/{name}' {options}\n---\n"
+            fixed = install.templates.refresh_command(header, {}, lambda n: "/new bin/"+n)
+            self.assertEqual(shlex.split(fixed.splitlines()[1])[1:], ["/new bin/"+name,*shlex.split(options)])
+
     def test_windows_desktop_assembly(self):
         # Render the real desktop files. Simulate Windows executables and the
         # WSL boundary only. The backend is exercised separately below.
@@ -87,6 +117,17 @@ class InstallTest(unittest.TestCase):
                         expected += "\n\n" + rules
                     self.assertEqual(install.split_template(template)[1], expected + "\n")
                     self.assertEqual(template.count(rules), 0 if role == "main" else 1)
+                notes = home/".config/herdr-customs/instructions"
+                notes.mkdir(parents=True)
+                (notes/"common.md").write_text("common-extra")
+                for role in install.ROLES:
+                    (notes/(role+".md")).write_text(role+"-extra")
+                    argv = json.loads(install.subprocess.check_output([tools/"herdr-delegate","--build-role-spec",role]))
+                    text = " ".join(argv)
+                    self.assertEqual(text.count("common-extra"),1)
+                    self.assertEqual(text.count(role+"-extra"),1)
+                    if role!="main":
+                        self.assertNotIn("main-extra",text)
                 ticket = "459dbaaf-feb8-4717-b850-9d44f79b9268"
                 conversation = "dd1683a4-3ccd-49b4-9784-75a22021be47"
                 for provider in ("claude","codex","agy"):
@@ -187,6 +228,9 @@ class InstallTest(unittest.TestCase):
                 layout.write_text(previous.replace('"px": 268','"px": 300'))
                 role.write_text(role.read_text().replace("claude-opus-5-5","claude-sonnet-5-5").replace(
                     "--name herdr-main","--effort high --name herdr-main")+"\nlocal notes\n")
+                notes = config/"herdr-customs/instructions/main.md"
+                notes.parent.mkdir(parents=True)
+                notes.write_text("existing notes\n")
                 pre_update=role.read_text()
                 prompt=source/"src/roles/main.md"
                 prompt.write_text(prompt.read_text().replace("목표와 결정의 담당자","목표와 결정"))
@@ -196,11 +240,18 @@ class InstallTest(unittest.TestCase):
                 with self.assertRaises(install.subprocess.CalledProcessError):
                     install.install(source,False)
                 self.assertEqual(role.read_text(),pre_update)
+                self.assertEqual(notes.read_text(),"existing notes\n")
                 app_check.write_text("#!/bin/sh\nexit 0\n")
                 install.install(source,False)
                 self.assertIn("claude-sonnet-5-5",role.read_text())
                 self.assertIn("--effort high",role.read_text())
-                self.assertIn("local notes",role.read_text())
+                self.assertNotIn("local notes",role.read_text())
+                self.assertEqual(notes.read_text(),"existing notes\n\nlocal notes\n")
+                self.assertEqual(install.split_template(role.read_text())[1],prompt.read_text())
+                spec = json.loads(install.subprocess.check_output([tools/"herdr-delegate","--build-role-spec","main"]))
+                system = spec[spec.index("--append-system-prompt")+1]
+                self.assertEqual(system.count("local notes"),1)
+                self.assertIn("existing notes",system)
                 self.assertIn('"px": 300',layout.read_text())
                 self.assertIn('"px": 54',layout.read_text())
                 self.assertNotIn('"px": 116',layout.read_text())

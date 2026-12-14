@@ -69,9 +69,9 @@ def add_release(files, source, platform, tools, app=None, distro=None, commit=No
             info["previous"] = identity(old)
         elif old.get("previous") and old["version"] == info["version"]:
             info["previous"] = old["previous"]
-    # User-editable files are checked for presence only.
-    info["files"] = {str(p): None if p.name == "role-workspace.json" or p.parent.name == "templates"
-                     else digest(data) for p, (data, _) in files.items()}
+    # The header carries machine-specific commands, models and effort levels.
+    info["files"] = {str(p): None if p.name == "role-workspace.json" else file_digest(p, data)
+                     for p, (data, _) in files.items()}
     files[path] = (encode(info), 0o600)
     # A live launcher may re-import as soon as main.js changes.
     if platform != "wsl":
@@ -178,12 +178,18 @@ def check(info, state):
     state.update(latest=latest, release=meta, checked=int(time.time()), error="")
 
 
+def file_digest(path, data):
+    if path.parent.name == "templates":
+        data = data.replace(b"\r\n", b"\n").partition(b"\n---\n")[2]
+    return digest(data)
+
+
 def inspect_files(info):
     errors = []
     for name, expected in info["files"].items():
         path = Path(name)
         try:
-            if path.is_file() and not path.is_symlink() and (not expected or digest(path.read_bytes()) == expected):
+            if path.is_file() and not path.is_symlink() and (not expected or file_digest(path, path.read_bytes()) == expected):
                 continue
         except OSError:
             pass
@@ -193,14 +199,20 @@ def inspect_files(info):
 
 def inspect_wsl(distro):
     # Use the backend's own home, even when the current space is Windows-native.
-    script = """import json, hashlib
+    script = r"""import json, hashlib
 from pathlib import Path
 p = Path.home()/'.local/state/herdr-customs/installed.json'
 i = json.loads(p.read_text(encoding='utf8')) if p.is_file() else {}
+def file_digest(path):
+    data = path.read_bytes()
+    if path.parent.name == 'templates':
+        data = data.replace(b'\r\n', b'\n').partition(b'\n---\n')[2]
+    return hashlib.sha256(data).hexdigest()
 bad = [Path(k).name for k, v in i.get('files', {}).items()
        if not Path(k).is_file() or Path(k).is_symlink() or
-       (v and hashlib.sha256(Path(k).read_bytes()).hexdigest() != v)]
-print(json.dumps([i.get('version'), i.get('commit'), bad]))
+       (v and file_digest(Path(k)) != v)]
+reviews = sorted({f.stem.split('-')[0] for f in (p.parent/'prompt-reviews').glob('*.diff')})
+print(json.dumps([i.get('version'), i.get('commit'), bad, reviews]))
 """
     return json.loads(subprocess.check_output(["wsl.exe", "-d", distro, "--exec", "python3", "-c", script],
                        timeout=20, stderr=subprocess.DEVNULL, encoding="utf8"))
@@ -225,16 +237,19 @@ def compatibility(info, meta):
 def diagnose(info, meta):
     issues = inspect_files(info)
     backend = None
+    reviews = []
     if info.get("distro"):
         try:
-            backend, sha, errors = inspect_wsl(info["distro"])
+            backend, sha, errors, reviews = inspect_wsl(info["distro"])
             issues.extend("WSL " + err for err in errors)
             if backend != info["version"] or sha != info["commit"]:
                 issues.append("WSL 버전 불일치")
         except (OSError, ValueError, subprocess.SubprocessError):
             issues.append("WSL 연결 확인 필요")
+    else:
+        reviews = sorted({f.stem.split("-")[0] for f in (state_dir()/"prompt-reviews").glob("*.diff")})
     versions, conflicts = compatibility(info, meta)
-    return dict(backend=backend, issues=issues, build=identity(info), versions=versions, conflicts=conflicts)
+    return dict(backend=backend, issues=issues, reviews=reviews, build=identity(info), versions=versions, conflicts=conflicts)
 
 
 def available(info, state):
@@ -262,7 +277,8 @@ def snapshot(info, state, now, automatic=False):
     delay = max(1, min(INTERVAL, INTERVAL - (now - state.get("attempt", now)))) if auto else INTERVAL
     return dict(current=identity(info), latest=latest, previous=info.get("previous"), delay=delay,
                 platform=info["platform"], distro=info.get("distro"), backend=diag.get("backend"),
-                issues=diag.get("issues", []), versions=diag.get("versions", {}), conflicts=diag.get("conflicts", []),
+                issues=diag.get("issues", []), reviews=diag.get("reviews", []),
+                versions=diag.get("versions", {}), conflicts=diag.get("conflicts", []),
                 history=(meta or {}).get("history", [])[:12],
                 checked=state.get("checked"), auto=auto, alerts=alerts, badge=badge, alert=alert,
                 newer=newer, skipped=skipped, later=later, error=state.get("error", ""),

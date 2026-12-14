@@ -1,6 +1,7 @@
 {
-  "version": "v1.11.2",
+  "version": "v1.12.0",
   "history": [
+    {"version": "v1.12.0", "notes": ["업데이트 시 누락된 역할 지침을 복원하고 모델·추론 설정 유지", "공통 및 역할별 사용자 지침을 별도 파일에서 읽도록 변경", "기존 본문의 수정·삭제 내역을 보관하고 업데이트 탭에 표시"]},
     {"version": "v1.11.2", "notes": ["Windows와 Ubuntu의 + 메뉴에서 현재 터미널 폴더를 이어받도록 수정", "Herdr에서 여는 PowerShell의 폴더 이동을 새 탭에 반영"]},
     {"version": "v1.11.1", "notes": ["Windows의 + 메뉴가 현재 공간에 맞춰 PowerShell 또는 Ubuntu 터미널과 설치된 에이전트 표시", "새 공간과 작업 트리가 WSL에 고정되던 문제 수정"]},
     {"version": "v1.11.0", "notes": ["Claude Code·Codex·agy 응답에 포함된 Mermaid 차트를 옆 패널에 자동 표시", "재개한 대화의 예전 차트와 중복 출력 제외"]},

@@ -89,6 +89,9 @@ export function updatesDialog(view,t) {
         .child(Object.entries(s.versions).map(([k,v])=>k+" "+v).join("   ·   "))));
     if (issues.length) status.child(div().text_color(t.blocked).tooltip(issues.join(" · "))
       .child("확인 필요  ·  "+issues.slice(0,3).join(" · ")+(issues.length>3?" 외 "+(issues.length-3)+"건":"")));
+    if (s.reviews?.length) status.child(v_flex().flex_none().gap(3).text_size(11.5).text_color(t.muted)
+      .child("이전 공통 지침 수정 내역 보관  ·  "+s.reviews.join(", "))
+      .child((s.distro?"WSL "+s.distro+"  ·  ":"")+"~/.local/state/herdr-customs/prompt-reviews/"));
     if (s.newer) {
       const reminder=(id,title)=>button(id,title,cx=>refreshUpdate(view,cx,id,next));
       status.child(h_flex().gap(8).items_center()

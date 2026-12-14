@@ -36,6 +36,14 @@ def build_command(role, task=None, resume=None, model=None, effort=None, convers
     fields = dict(line.split(':', 1) for line in lines[1:end] if ':' in line)
     argv = shlex.split(fields['command'].strip())
     instructions = '\n'.join(lines[end + 1:]).strip()
+    for name in ("common", role):
+        extra = root / "herdr-customs/instructions" / (name + ".md")
+        try:
+            note = extra.read_text(encoding="utf-8-sig").strip()
+        except FileNotFoundError:
+            continue
+        if note:
+            instructions += "\n\n## 사용자 추가 지침 (" + name + ")\n" + note
     if takeover:
         if role != 'main' or resume or task is not None or model or effort:
             raise ValueError('작업 인수는 새 메인에서만 가능합니다.')
