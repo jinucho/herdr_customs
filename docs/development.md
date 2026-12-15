@@ -52,6 +52,7 @@
 | 사용자 지침 | macOS 또는 WSL의 `~/.config/herdr-customs/instructions/` |
 | 이전 배포 본문·검토용 차이 파일·레이아웃 병합 기준 | 각 환경의 `~/.local/state/herdr-customs/` 아래 `prompts/`, `prompt-reviews/`, `layouts/` |
 | 설치 버전 및 자동 확인 | 같은 폴더의 `installed.json`에 설치 버전과 파일 목록을 기록합니다. 데스크톱에서만 `customs_update.py`와 `updates.json`으로 알림과 설치 상태를 관리합니다. |
+| 설치 원본 비교 | 각 환경의 `~/.local/state/herdr-customs/originals.zlib`에 기기 경로를 치환한 배포 파일을 보관합니다. 역할 설정 헤더와 개인 지침은 제외하고, 비교 전에 원본 해시를 확인합니다. 이 파일은 공개 저장소에 포함하지 않습니다. |
 | 백업과 작업 기록 | [설치 백업](install.md#업데이트가-보존하는-내용), [위임과 체크포인트 DB](handoff.md#저장-위치와-개인정보) |
 
 앱 설정 폴더의 기본값은 `~/.config/herdr-app`이며 `HERDR_APP_HOME`이 우선합니다. macOS와 WSL의 기본 설정 루트는 `XDG_CONFIG_HOME`으로 바꿀 수 있습니다. 설치기가 실행 파일과 사용자 경로를 치환하므로 설치된 사본을 저장소에 복사하지 마세요.

@@ -53,6 +53,21 @@ function setup(platform) {
 }
 
 for (const platform of ["macos","windows"]) {
+  test(platform+" compares managed files and requires confirmation before repair",async()=>{
+    const {settings,events,click,state}=setup(platform);
+    state.issues=["herdr-policy.cjs"];
+    state.details=[{file:"herdr-policy.cjs",path:"/test/herdr-policy.cjs",reason:"내용 변경"}];
+    Object.assign(settings,{updatesOpen:true,updateState:state});
+    click("update-compare");
+    await tick();
+    assert.equal(events[0].args[3],"compare");
+    state.details[0].diff="-old\n+new";
+    click("update-repair");
+    assert.equal(events.length,1);
+    click("update-apply");
+    await tick();
+    assert.deepEqual(Array.from(events[1].args.slice(3)),["repair",state.current.version,state.current.commit]);
+  });
   test(platform+" checks from the desktop and opens settings directly from an alert",async()=>{
     const {launcher,settings,cx,timers,events,send,notifications,buttons,click}=setup(platform);
     launcher.init({},cx);

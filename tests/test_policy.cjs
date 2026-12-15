@@ -46,6 +46,8 @@ test("fresh, delegated and resumed sessions resolve policy from role and host",t
         const mode = provider==="agy" && verify ? (role==="planner"?"plan":"accept-edits") : "auto";
         assert.equal(args[args.indexOf(provider==="claude"?"--permission-mode":"--mode")+1],mode);
         assert.equal(args.includes("herdr-host"),provider==="claude" && verify);
+        if(process.platform==="linux" && provider==="claude" && verify)
+          assert.doesNotMatch(args.find(v=>v.startsWith("permissions.herdr-host.filesystem=")),/history\.jsonl|\.storage-write\.lock/);
         if(provider==="claude") assert.ok(!args.includes("--add-dir"));
         if(provider==="agy"){
           const settings=JSON.parse(args[args.indexOf("--settings")+1]);
@@ -85,10 +87,11 @@ test("real Codex sandbox permits verification and rejects a source edit",
     const result=spawnSync("codex",[...args,"--",process.execPath,"-e",`
       const fs=require("fs"),path=require("path"),assert=require("assert/strict");
       assert.equal(fs.readFileSync("original","utf8"),"original");
-      assert.throws(()=>fs.writeFileSync("original","changed"),e=>["EPERM","EACCES"].includes(e.code));
+      assert.throws(()=>fs.writeFileSync("original","changed"),e=>["EPERM","EACCES","EROFS"].includes(e.code));
       fs.writeFileSync(path.join(process.env.HERDR_SCRATCH_DIR,"result"),"42");
     `],{cwd:req.cwd,env:{...process.env,...p.env},encoding:"utf8",timeout:20000});
     assert.equal(result.status,0,result.stderr);
+    assert.equal(fs.readFileSync(path.join(req.cwd,"original"),"utf8"),"original");
     assert.equal(fs.readFileSync(path.join(p.env.HERDR_SCRATCH_DIR,"result"),"utf8"),"42");
   }
 });
@@ -204,6 +207,7 @@ test("a saved Herdr agy role gets the native terminal tool when relaunched",t=>{
   assert.match(definition,/tools:.*run_command/);
   assert.match(definition,/commandExecutionPolicy: sandbox/);
   assert.match(definition,/original role instructions/);
+  assert.match(definition,/jinucho\/herdr_customs/);
 });
 
 test("Windows role adapter passes the resolved command and environment to the native launcher",t=>{
@@ -253,6 +257,7 @@ test("Windows role adapter passes the resolved command and environment to the na
     assert.equal(r.status,0,r.stderr);
     const launch=JSON.parse(r.stdout);
     assert.equal(launch.source,fs.realpathSync.native(cwd));
+    if(!model.startsWith("gemini"))assert.match(launch.argv.join(" "),/jinucho\/herdr_customs/);
     assert.equal(launch.cwd,launch.source);
     assert.ok(launch.argv.includes(expected));
     if(role==="main"){

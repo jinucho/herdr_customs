@@ -57,6 +57,10 @@ PowerShell에서 `cd`로 이동한 경로를 Herdr에 반영하려면 업데이�
 
 ## 사용자 지침 추가
 
+Herdr Customs 코드 변경은 `jinucho/herdr_customs` 전용 체크아웃에서 진행하세요. [설치 파일 진단과 복구](install.md#진단과-복구)는 설정의 업데이트 탭에서 할 수 있습니다. 개인 지침과 모델 설정은 읽기 전용 보호 대상에서 제외됩니다.
+
+Windows의 새 Codex 메인은 사용자 기본 모델·추론 수준이 역할 설정과 같으면 중복 옵션을 생략합니다. 프로젝트 설정이나 프로필, 임시 선택이 있으면 역할 옵션을 명시합니다. 수동 인계 저장과 조회는 요청했거나 이미 승인한 범위에서 하도록 안내합니다. 자동 기록 설정은 그대로 유지됩니다.
+
 macOS 또는 WSL Ubuntu의 `~/.config/herdr-customs/instructions/` 폴더에 필요한 UTF-8 마크다운 파일을 만드세요. `XDG_CONFIG_HOME`을 설정했다면 `~/.config` 대신 해당 경로를 사용합니다. Windows 네이티브에서도 설치할 때 선택한 Ubuntu의 같은 파일을 읽습니다.
 
 - 모든 역할에 적용할 지침은 `common.md`에 적습니다.

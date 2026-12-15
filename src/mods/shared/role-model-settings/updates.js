@@ -69,10 +69,13 @@ export function updatesDialog(view,t) {
   const close=()=>closeOverlay(props().overlay);
   const next=s?.latest.version;
   const platform=s?.distro?"Windows  ·  WSL "+s.distro+" "+(s.backend || "확인 필요"):"macOS";
-  const issues=[...(s?.conflicts || []),...(s?.issues || [])];
+  const details=s?.details || [];
+  const files=new Set(details.map(row=>(row.wsl?"WSL ":"")+row.file));
+  const issues=[...(s?.conflicts || []),...(s?.issues || []).filter(msg=>!files.has(msg))];
   const note=s?.running?"사전 검사 및 설치 중… 창을 닫아도 계속됩니다."
     :view.updateBusy==="check"?"새 버전을 확인하는 중…"
     :s?.newer?next+(s.skipped?" 알림을 건너뛰었습니다.":s.later?" 알림을 하루 미뤘습니다.":" 버전을 설치할 수 있습니다.")
+    :details.length?"설치 파일이 원본과 다릅니다. 복구 전에 변경 내용을 확인하세요."
     :s?.result || (!next?"업데이트를 확인해 주세요.":next===s.current.version?"최신 버전을 사용 중입니다.":"정식 배포보다 앞선 버전입니다.");
   const status=v_flex().id("customs-updates").min_h(0).flex_1().overflow_y_scroll().gap(12);
   if (error) status.child(div().text_color(t.blocked).child(error));
@@ -89,6 +92,24 @@ export function updatesDialog(view,t) {
         .child(Object.entries(s.versions).map(([k,v])=>k+" "+v).join("   ·   "))));
     if (issues.length) status.child(div().text_color(t.blocked).tooltip(issues.join(" · "))
       .child("확인 필요  ·  "+issues.slice(0,3).join(" · ")+(issues.length>3?" 외 "+(issues.length-3)+"건":"")));
+    if (details.length) {
+      const expanded=details.some(row=>row.diff);
+      status.child(h_flex().items_center().gap(6).flex_none()
+        .child(div().flex_1().font_semibold().child("설치 파일 점검  "+details.length+"건"))
+        .when(details.some(row=>row.reason==="내용 변경"),el=>el.child(
+          button("compare",expanded?"비교 닫기":"원본과 비교",cx=>refreshUpdate(view,cx,expanded?"status":"compare"))))
+        .when(Boolean(s.current.commit),el=>el.child(button("repair","현재 버전 복구",prepare("repair",s.current)))));
+      for (const row of details) {
+        const host=row.wsl?"WSL":s.distro?"Windows":"macOS";
+        status.child(h_flex().items_center().gap(8).flex_none()
+          .child(div().text_color(t.muted).child(host))
+          .child(div().flex_1().truncate().tooltip(row.path).child(row.file))
+          .child(div().text_color(t.blocked).child(row.reason)));
+        if (row.diff) status.child(v_flex().flex_none().p(10).bg(t.surface).text_size(11.5).gap(2)
+          .children(row.diff.split("\n").map(line=>div().text_color(line.startsWith("+")?t.ansi2:line.startsWith("-")?t.blocked:t.muted)
+            .child(line || " "))));
+      }
+    }
     if (s.reviews?.length) status.child(v_flex().flex_none().gap(3).text_size(11.5).text_color(t.muted)
       .child("이전 공통 지침 수정 내역 보관  ·  "+s.reviews.join(", "))
       .child((s.distro?"WSL "+s.distro+"  ·  ":"")+"~/.local/state/herdr-customs/prompt-reviews/"));
@@ -109,15 +130,17 @@ export function updatesDialog(view,t) {
         .child(div().font_semibold().child(row.version))
         .children(row.notes.map(text=>div().child("•  "+text))));
     }
-    if (s.previous || (s.issues.length && s.current.commit)) {
+    if (s.previous || (!details.length && s.issues.length && s.current.commit)) {
       status.child(h_flex().items_center().gap(8)
         .when(Boolean(s.previous),el=>el.child(button("rollback",s.previous?.version+" 버전으로 복귀",prepare("rollback",s.previous))))
-        .when(Boolean(s.issues.length && s.current.commit),el=>el.child(button("repair","현재 버전 복구",prepare("repair",s.current)))));
+        .when(Boolean(!details.length && s.issues.length && s.current.commit),el=>el.child(button("repair","현재 버전 복구",prepare("repair",s.current)))));
     }
   }
   const footer=h_flex().items_center().gap(8).flex_none();
   if (confirm) {
-    footer.child(div().flex_1().text_size(12).child(confirm.target.version+" 버전을 검사하고 백업 후 적용합니다."))
+    footer.child(div().flex_1().text_size(12).child(confirm.action==="repair"
+      ? "변경 파일을 백업한 뒤 "+confirm.target.version+" 원본을 다시 설치합니다. 개인 설정은 유지됩니다."
+      : confirm.target.version+" 버전을 검사하고 백업 후 적용합니다."))
       .child(button("cancel","취소",cx=>{view.confirmUpdate=null;cx.notify();}))
       .child(button("apply","적용",cx=>refreshUpdate(view,cx,confirm.action,confirm.target.version,confirm.target.commit),true));
   } else {

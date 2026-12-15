@@ -1,7 +1,9 @@
 """Herdr Customs desktop updater. Checking a tag never runs its installer."""
 import argparse
 from contextlib import contextmanager
+import difflib
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,7 @@ import sys
 import tempfile
 import time
 import uuid
+import zlib
 
 REMOTE = "https://github.com/jinucho/herdr_customs.git"
 INTERVAL = 6 * 3600
@@ -69,9 +72,21 @@ def add_release(files, source, platform, tools, app=None, distro=None, commit=No
             info["previous"] = identity(old)
         elif old.get("previous") and old["version"] == info["version"]:
             info["previous"] = old["previous"]
-    # The header carries machine-specific commands, models and effort levels.
+    # Only executable code and shipped mod files are read-only. Model headers,
+    # personal notes, layout, generated data and updater state remain editable.
+    protected = []
+    for dest, (data, mode) in files.items():
+        if dest.suffix in (".cjs", ".py", ".js", ".cmd") or dest.name == "mod.json" or (not dest.suffix and mode & 0o111):
+            protected.append(str(dest))
+            files[dest] = (data, mode & ~0o222)
+    info["protected"] = sorted(protected)
     info["files"] = {str(p): None if p.name == "role-workspace.json" else file_digest(p, data)
                      for p, (data, _) in files.items()}
+    # Compare against the rendered installation, not raw Git templates containing
+    # placeholders. Keep the original locally without headers or user settings.
+    originals = {info["files"][str(p)]: managed_bytes(p, data).decode("utf8")
+                 for p, (data, _) in files.items() if info["files"][str(p)]}
+    files[root / "originals.zlib"] = (zlib.compress(encode(originals)), 0o600)
     files[path] = (encode(info), 0o600)
     # A live launcher may re-import as soon as main.js changes.
     if platform != "wsl":
@@ -178,43 +193,82 @@ def check(info, state):
     state.update(latest=latest, release=meta, checked=int(time.time()), error="")
 
 
-def file_digest(path, data):
+def managed_bytes(path, data):
     if path.parent.name == "templates":
         data = data.replace(b"\r\n", b"\n").partition(b"\n---\n")[2]
-    return digest(data)
+    return data
+
+
+def file_digest(path, data):
+    return digest(managed_bytes(path, data))
+
+
+def changes(info, root, compare=False):
+    originals = {}
+    if compare:
+        try:
+            originals = json.loads(zlib.decompress((root/"originals.zlib").read_bytes()))
+        except (OSError, ValueError, zlib.error):
+            pass
+    rows = []
+    budget = 12000
+    protected = set(info.get("protected", []))
+    for name, expected in info["files"].items():
+        path = Path(name)
+        current = None
+        try:
+            if path.is_symlink():
+                reason = "심볼릭 링크로 교체됨"
+            elif not path.exists():
+                reason = "파일 없음"
+            elif not path.is_file():
+                reason = "일반 파일이 아님"
+            else:
+                current = managed_bytes(path, path.read_bytes()) if expected else None
+                if expected and digest(current) != expected:
+                    reason = "내용 변경"
+                elif name in protected and path.stat().st_mode & 0o222:
+                    reason = "읽기 전용 해제"
+                else:
+                    continue
+        except OSError:
+            reason = "읽기 실패"
+        entry = dict(file=path.name, path=name, reason=reason)
+        if compare and reason == "내용 변경":
+            original = originals.get(expected) if isinstance(originals, dict) else None
+            if not isinstance(original, str) or digest(original.encode()) != expected:
+                entry["diff"] = "설치 원본을 검증할 수 없습니다."
+            elif not budget or len(current) > 1024*1024:
+                entry["diff"] = "표시 범위를 초과했습니다."
+            else:
+                diff = difflib.unified_diff(original.splitlines(), current.decode("utf8", "replace").splitlines(),
+                                            fromfile="설치 원본", tofile="현재 파일", n=1, lineterm="")
+                text = "\n".join(diff) or "줄바꿈 형식 변경"
+                limit = min(6000, budget)
+                entry["diff"] = text[:limit] + ("\n… 일부만 표시" if len(text)>limit else "")
+                budget -= min(limit, len(text))
+        rows.append(entry)
+    return rows
 
 
 def inspect_files(info):
-    errors = []
-    for name, expected in info["files"].items():
-        path = Path(name)
-        try:
-            if path.is_file() and not path.is_symlink() and (not expected or file_digest(path, path.read_bytes()) == expected):
-                continue
-        except OSError:
-            pass
-        errors.append(path.name)
-    return errors
+    return [r["file"] for r in changes(info, state_dir())]
 
 
-def inspect_wsl(distro):
+def inspect_wsl(distro, compare=False):
     # Use the backend's own home, even when the current space is Windows-native.
-    script = r"""import json, hashlib
-from pathlib import Path
+    # Use the same diagnostic code on both hosts, even if the backend files
+    # themselves are missing or changed. Never import the code under inspection.
+    script = "import json, hashlib, difflib, zlib\nfrom pathlib import Path\n"
+    script += "\n".join(inspect.getsource(fn) for fn in (digest, managed_bytes, changes))
+    script += f"\ncompare = {compare!r}\n" + r"""
 p = Path.home()/'.local/state/herdr-customs/installed.json'
-i = json.loads(p.read_text(encoding='utf8')) if p.is_file() else {}
-def file_digest(path):
-    data = path.read_bytes()
-    if path.parent.name == 'templates':
-        data = data.replace(b'\r\n', b'\n').partition(b'\n---\n')[2]
-    return hashlib.sha256(data).hexdigest()
-bad = [Path(k).name for k, v in i.get('files', {}).items()
-       if not Path(k).is_file() or Path(k).is_symlink() or
-       (v and file_digest(Path(k)) != v)]
+i = json.loads(p.read_text(encoding='utf8')) if p.is_file() else {"files":{}}
+rows = changes(i, p.parent, compare)
 reviews = sorted({f.stem.split('-')[0] for f in (p.parent/'prompt-reviews').glob('*.diff')})
-print(json.dumps([i.get('version'), i.get('commit'), bad, reviews]))
+print(json.dumps([i.get('version'), i.get('commit'), [r['file'] for r in rows], reviews, rows]))
 """
-    return json.loads(subprocess.check_output(["wsl.exe", "-d", distro, "--exec", "python3", "-c", script],
+    return json.loads(subprocess.check_output(["wsl.exe", "-d", distro, "--exec", "python3", "-I", "-B", "-c", script],
                        timeout=20, stderr=subprocess.DEVNULL, encoding="utf8"))
 
 
@@ -234,13 +288,15 @@ def compatibility(info, meta):
     return versions, issues
 
 
-def diagnose(info, meta):
-    issues = inspect_files(info)
+def diagnose(info, meta, compare=False):
+    details = changes(info, state_dir(), compare)
+    issues = [r["file"] for r in details]
     backend = None
     reviews = []
     if info.get("distro"):
         try:
-            backend, sha, errors, reviews = inspect_wsl(info["distro"])
+            backend, sha, errors, reviews, rows = inspect_wsl(info["distro"], compare)
+            details.extend(dict(r, wsl=True) for r in rows)
             issues.extend("WSL " + err for err in errors)
             if backend != info["version"] or sha != info["commit"]:
                 issues.append("WSL 버전 불일치")
@@ -249,7 +305,7 @@ def diagnose(info, meta):
     else:
         reviews = sorted({f.stem.split("-")[0] for f in (state_dir()/"prompt-reviews").glob("*.diff")})
     versions, conflicts = compatibility(info, meta)
-    return dict(backend=backend, issues=issues, reviews=reviews, build=identity(info), versions=versions, conflicts=conflicts)
+    return dict(backend=backend, issues=issues, details=details, reviews=reviews, build=identity(info), versions=versions, conflicts=conflicts)
 
 
 def available(info, state):
@@ -277,12 +333,13 @@ def snapshot(info, state, now, automatic=False):
     delay = max(1, min(INTERVAL, INTERVAL - (now - state.get("attempt", now)))) if auto else INTERVAL
     return dict(current=identity(info), latest=latest, previous=info.get("previous"), delay=delay,
                 platform=info["platform"], distro=info.get("distro"), backend=diag.get("backend"),
-                issues=diag.get("issues", []), reviews=diag.get("reviews", []),
+                issues=diag.get("issues", []), details=diag.get("details", []), reviews=diag.get("reviews", []),
                 versions=diag.get("versions", {}), conflicts=diag.get("conflicts", []),
                 history=(meta or {}).get("history", [])[:12],
                 checked=state.get("checked"), auto=auto, alerts=alerts, badge=badge, alert=alert,
                 newer=newer, skipped=skipped, later=later, error=state.get("error", ""),
-                running=bool(state.get("job")), result=state.get("result", ""))
+                running=bool(state.get("job")),
+                result=state.get("result", "") if state.get("result", "").startswith(info["version"]+" ") else "")
 
 
 def target_for(info, state, action):
@@ -295,6 +352,29 @@ def target_for(info, state, action):
     raise ValueError("설치할 버전을 다시 확인하세요.")
 
 
+@contextmanager
+def legacy_windows_install(info, target):
+    # The old installer cannot replace read-only Windows files. Unlock only
+    # for the actual downgrade and re-protect on failure.
+    unlocked = []
+    done = False
+    try:
+        if os.name == "nt" and version(target["version"]) < (1, 13, 0):
+            for name in info.get("protected", []):
+                path = Path(name)
+                if (name in info["files"] and not path.is_symlink() and path.is_file()
+                        and not path.stat().st_mode & 0o200):
+                    path.chmod(0o600)
+                    unlocked.append(path)
+        yield
+        done = True
+    finally:
+        if not done:
+            for path in unlocked:
+                if not path.is_symlink() and path.is_file():
+                    path.chmod(0o400)
+
+
 def apply_release(info, target):
     with tempfile.TemporaryDirectory(prefix="herdr-customs-") as tmp:
         meta = fetch_release(info, target, tmp)
@@ -305,15 +385,18 @@ def apply_release(info, target):
         command = [sys.executable, "-B", str(Path(tmp) / "install.py")]
         if info.get("distro"):
             command.extend(["--wsl-distro", info["distro"]])
-        for flags in (["--dry-run"], []):
+        def install(flags):
             result = subprocess.run(command + flags, cwd=tmp, env=environment(info), stdin=subprocess.DEVNULL,
                                     capture_output=True, encoding="utf8", errors="replace")
             if result.returncode:
                 detail = (result.stderr or result.stdout).strip().splitlines()
                 raise ValueError(("사전 검사" if flags else "설치") + " 실패 · " +
                                  (detail[-1][:240] if detail else "설치 환경을 확인하세요."))
-        if identity(read(state_dir() / "installed.json")) != target:
-            raise ValueError("설치 버전이 일치하지 않습니다. 설치 파일을 진단하세요.")
+        install(["--dry-run"])
+        with legacy_windows_install(info, target):
+            install([])
+            if identity(read(state_dir() / "installed.json")) != target:
+                raise ValueError("설치 버전이 일치하지 않습니다. 설치 파일을 진단하세요.")
 
 
 def launch_worker(token, root):
@@ -401,6 +484,10 @@ def dispatch(root, action, args, now):
             state.pop("job")
             save(root, state)
             raise
+    elif action == "compare":
+        # Source excerpts belong to this settings window only, never updates.json.
+        result = diagnose(info, state.get("release") or info, compare=True)
+        return snapshot(info, dict(state, diagnosis=result), now)
     elif action not in ("status", "poll"):
         raise ValueError("지원하지 않는 작업입니다.")
     if action in ("status", "check"):

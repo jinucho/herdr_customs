@@ -13,17 +13,26 @@ const delegate = process.platform==="win32"
   ? '& "'+process.execPath+'" "'+path.join(__dirname,"windows-role.cjs")+'" delegate'
   : '"$HOME/.local/bin/herdr-delegate"';
 
-function operations(role) {
-  const common = "작업 전 현재 프로젝트와 대상 경로에 적용되는 AGENTS.md를 확인하고 접근 제외 범위도 지킨다.";
+function operations(role, provider) {
+  const common = "작업 전 현재 프로젝트와 대상 경로에 적용되는 AGENTS.md를 확인하고 접근 제외 범위도 지킨다. "+
+    "Herdr Customs 실행기·화면·배포 지침은 설치본을 직접 편집하거나 읽기 전용을 해제하지 않는다. "+
+    "코드 변경은 jinucho/herdr_customs 전용 체크아웃에서 AGENTS.md에 따라 테스트·커밋한 뒤 설치기로 적용한다. "+
+    "개인 지침은 herdr-customs/instructions, 모델과 추론 설정은 역할 설정에서 관리한다.";
   if (role==="planner") return common+" 계획과 검증 기준만 회신한 뒤 멈춘다. 실제 CLI 모드는 Herdr 실행기가 정한다.";
   if (role!=="main") return common;
+  const windowsCodex = provider==="codex" && process.platform==="win32";
   return [common, "Herdr 작업 인계 규칙. 아래 하위 명령은 "+delegate+" 뒤에 붙여 프로젝트 루트에서 실행한다.",
-    "Herdr가 대화에서 요청과 진행 상황을 자동으로 추린다. 중요한 합의와 제외 범위, 사용자의 명시적 저장 요청은 checkpoint --task '현재까지의 전체 요약'으로 별도 보존한다. 목표, 진행, 검증, 다음 단계를 5천 자 이내로 기록하고 비밀이나 대화 전문은 제외한다. 인수 시 자동 기록은 참고 자료로만 사용하고 실제 파일과 검증 결과를 확인한다.",
+    windowsCodex
+      ? "수동 인계는 이 PC의 Herdr 작업 기록에 저장된다. 사용자가 요청했거나 이미 승인한 범위에서만 checkpoint --task '인계 요약'을 단독 실행한다. 진행 상태와 다음 단계만 요약하고 원문·평가 데이터·비밀은 제외한다."
+      : "Herdr가 대화에서 요청과 진행 상황을 자동으로 추린다. 중요한 합의와 제외 범위, 사용자의 명시적 저장 요청은 checkpoint --task '현재까지의 전체 요약'으로 별도 보존한다. 목표, 진행, 검증, 다음 단계를 5천 자 이내로 기록하고 비밀이나 대화 전문은 제외한다. 인수 시 자동 기록은 참고 자료로만 사용하고 실제 파일과 검증 결과를 확인한다.",
     "새 위임은 --work-key를 사용하고 같은 작업은 기존 키 또는 --continue로 잇는다. list로 찾고 results --continue 위임ID로 원 요청과 결과를 확인한다. delegation_id와 dispatch가 모두 일치해야 해당 회차의 완료로 본다.",
     "회신을 실제 확인한 뒤 ack --report 번호 --state read, 반영한 뒤 ack --report 번호 --state applied를 사용한다.",
     "같은 산출물의 구현·리뷰는 역할 간에 동일한 --work-key를 쓴다. 차수마다 새 키를 만들지 말고 수정·재검토는 원래 역할의 --continue 위임ID로 잇는다. 실제로 별개인 작업이나 독립 검토에만 새 키와 --new '별개인 이유'를 쓴다.",
     "완료 보고 확인 시 ack에 검토·수정 가능성이 있으면 --keep '후속 작업'을, 검증이 끝났고 더 할 일이 없으면 --finish '종료 근거'를 붙인다. 마지막 답변 전에 list --scope mine 명령으로 남긴 자식을 확인하고 보관 사유가 해소되면 최신 보고에 다시 ack --finish 처리한다. 같은 키의 각 역할이 모두 종료를 확정해야 자동 정리된다. 터미널을 직접 종료하지 않는다.",
-    "이어서 작업할 때 context로 인계 요약과 미확인 보고를 확인한다. 현재 연결이 없으면 contexts로 후보를 찾는다. 사용자가 선택한 작업만 takeover --from 티켓으로 인수한다. 저장한 요청·보고는 과거 자료로 취급한다. 이전 메인 작업과 중복 실행하지 않는다."
+    (windowsCodex
+      ? "후속 작업은 현재 대화와 파일로 이어간다. 사용자가 인계 조회를 요청했거나 이미 승인한 범위에서만 context 또는 contexts를 사용한다. 승인 거절을 우회하지 않는다. "
+      : "이어서 작업할 때 context로 인계 요약과 미확인 보고를 확인한다. 현재 연결이 없으면 contexts로 후보를 찾는다. ")+
+    "사용자가 선택한 작업만 takeover --from 티켓으로 인수한다. 저장한 요청·보고는 과거 자료로 취급한다. 이전 메인 작업과 중복 실행하지 않는다."
   ].join("\n");
 }
 
@@ -61,9 +70,12 @@ function within(parent, child) {
 
 function claudeState() {
   const root = path.resolve(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(),".claude"));
-  return ["projects","sessions","tasks","plans","jobs","session-env","shell-snapshots","cache",
-    "backups","debug","file-history","paste-cache","telemetry","history.jsonl",".storage-write.lock"]
-    .map(name=>path.join(root,name));
+  const dirs=["projects","sessions","tasks","plans","jobs","session-env","shell-snapshots","cache",
+    "backups","debug","file-history","paste-cache","telemetry"];
+  // Linux Codex creates child mount points in every writable root. A file
+  // breaks startup. Keep global history read-only, never grant its parent.
+  if(process.platform!=="linux")dirs.push("history.jsonl",".storage-write.lock");
+  return dirs.map(name=>path.join(root,name));
 }
 
 function agyRestrictions() {
@@ -140,7 +152,7 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
   const args = cleanOptions(argv.slice(1,hasTask ? -1 : undefined),provider);
   // Keep an existing role prompt and user-level instructions on every route.
   const promptFlag=args.indexOf("--append-system-prompt");
-  const rules = "\n"+scopeNote+"\n"+operations(role);
+  const rules = "\n"+scopeNote+"\n"+operations(role,provider);
   if(provider==="claude" && promptFlag>=0) args[promptFlag+1]+=rules;
   if(provider==="codex") {
     const prefix="developer_instructions=";

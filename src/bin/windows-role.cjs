@@ -16,6 +16,29 @@ function findAgy() {
   return cli;
 }
 
+// Only omit redundant pins for a fresh main with unambiguous user defaults.
+// Project overrides, profiles and unreadable configuration keep explicit flags.
+function codexMainDefaults() {
+  const home=process.env.CODEX_HOME || path.join(require("node:os").homedir(),".codex");
+  const config=path.resolve(home,"config.toml");
+  try {
+    if(!fs.existsSync(config))return {};
+    for(let dir=process.cwd();;dir=path.dirname(dir)) {
+      const local=path.join(dir,".codex","config.toml");
+      if(path.relative(config,local) && fs.existsSync(local))return {};
+      if(path.dirname(dir)===dir)break;
+    }
+    const read=[
+      "import json, sys, tomllib",
+      "with open(sys.argv[1], 'rb') as f: cfg = tomllib.load(f)",
+      "print(json.dumps({} if cfg.get('profile') else {k:cfg.get(k) for k in ('model','model_reasoning_effort')}))"
+    ].join("\n");
+    return JSON.parse(execFileSync("@PYTHON@",["-I","-B","-c",read,config],{
+      encoding:"utf8",windowsHide:true,timeout:3000,stdio:["ignore","pipe","ignore"]
+    })) || {};
+  } catch {return {};}
+}
+
 function prepare(role, task, resume = null, selection = null, conversation = null, takeover = null) {
   if (!roles.includes(role)) throw Error("Unknown role");
   if (resume && (role !== "main" || task || !["claude","codex","agy"].includes(resume))) throw Error("Invalid main resume request");
@@ -56,6 +79,7 @@ function prepare(role, task, resume = null, selection = null, conversation = nul
   if(role!=="main" && task) prompt += "\n문서 자체가 산출물인 경우 herdr_document의 save_document로 최종 문서를 저장한다. 경로는 Herdr가 부모에게 전달한다. 문서 없는 완료·차단은 report_status를 사용한다. pending이면 보고는 보관됐으며 메인이 results로 회수할 수 있다.";
   let argv;
   const provider = takeover || resume || (model.startsWith("gemini-") ? "agy" : model.startsWith("claude-") ? "claude" : model.startsWith("gpt-") ? "codex" : null);
+  const defaults=provider==="codex" && role==="main" && !resume && !takeover && !selection ? codexMainDefaults() : {};
   if (provider === "claude") {
     const cli = "@CLAUDE@";
     argv = [cli,"--append-system-prompt",prompt];
@@ -72,7 +96,8 @@ function prepare(role, task, resume = null, selection = null, conversation = nul
     const cli = "@CODEX@";
     const sandbox = header.match(/ --sandbox (read-only|workspace-write)\b/)?.[1];
     if (!resume && !takeover && !sandbox) throw Error("Missing role sandbox");
-    argv = resume ? [cli,"resume","--no-daemon"] : takeover ? [cli,"--no-daemon"] : [cli,"--no-daemon","--model",model,"--sandbox",sandbox,"--ask-for-approval","on-request"];
+    argv = resume ? [cli,"resume","--no-daemon"] : takeover ? [cli,"--no-daemon"] : [cli,"--no-daemon",
+      ...(model===defaults.model ? [] : ["--model",model]),"--sandbox",sandbox,"--ask-for-approval","on-request"];
     argv.push("-c","developer_instructions="+JSON.stringify(prompt));
     if(resume && conversation)argv.push(conversation);
   } else if(provider==="agy"){
@@ -88,7 +113,7 @@ function prepare(role, task, resume = null, selection = null, conversation = nul
     const effort = provider === "codex"
       ? command.match(/\bmodel_reasoning_effort=["']?([a-z]+)\b/)?.[1]
       : command.match(/ --effort(?:=| )([a-z]+)\b/)?.[1];
-    if (effort) argv.push(...(provider === "codex"
+    if (effort && effort!==defaults.model_reasoning_effort) argv.push(...(provider === "codex"
       ? ["-c", "model_reasoning_effort="+JSON.stringify(effort)] : ["--effort",effort]));
   }
   fs.accessSync(argv[0]);

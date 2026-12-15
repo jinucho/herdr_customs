@@ -3,6 +3,34 @@ const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs"),os=require("node:os"),path=require("node:path"),vm=require("node:vm");
 
+test("Windows Codex omits only verified defaults for a fresh main",t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"Herdr codex "));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const config=path.join(root,"settings"),cwd=path.join(root,"project");
+  fs.mkdirSync(config);fs.mkdirSync(cwd);
+  fs.writeFileSync(path.join(config,"config.toml"),'model="gpt-test"\nmodel_reasoning_effort="high"\n');
+  for (const role of ["main","code"])fs.writeFileSync(path.join(root,role+".md"),
+    '---\ncommand: codex --model gpt-test --sandbox workspace-write -c model_reasoning_effort="high"\n---\nnotes');
+  const src=fs.readFileSync(path.join(__dirname,"../src/bin/windows-role.cjs"),"utf8")
+    .split("function delegate(")[0].replace('"@TEMPLATES@"',JSON.stringify(root))
+    .replaceAll('"@CODEX@"',JSON.stringify(process.execPath));
+  const prepare=vm.runInNewContext(src+"\nprepare",{__dirname,__filename,require,
+    process:{execPath:process.execPath,env:{CODEX_HOME:config},cwd:()=>cwd}});
+  const python=process.platform==="win32"?"python":"python3";
+  const launch=vm.runInNewContext(src.replaceAll("@PYTHON@",python)+"\nprepare",{__dirname,__filename,require,
+    process:{execPath:process.execPath,env:{CODEX_HOME:config},cwd:()=>cwd}});
+  assert.ok(!launch("main").includes("--model"));
+  assert.ok(!launch("main").includes('model_reasoning_effort="high"'));
+  assert.ok(launch("code").includes("--model"));
+  assert.ok(prepare("main").includes("--model"),"no interpreter means explicit options");
+  fs.writeFileSync(path.join(config,"config.toml"),'model="gpt-test"\nprofile="other"');
+  assert.ok(launch("main").includes("--model"));
+  fs.writeFileSync(path.join(config,"config.toml"),'model="gpt-test"');
+  fs.mkdirSync(path.join(cwd,".codex"));
+  fs.writeFileSync(path.join(cwd,".codex","config.toml"),'model="different"');
+  assert.ok(launch("main").includes("--model"));
+});
+
 test("Windows uses common and role notes from Ubuntu on delegation, resume and takeover",t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"Herdr 추가 지침 "));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

@@ -33,6 +33,22 @@ def executable(name):
     raise ValueError(f"{name} 실행 파일을 찾을 수 없습니다. 설치 후 터미널에서 {name} 명령이 실행되는지 확인하세요.")
 
 
+def replace_managed(dest, temp=None):
+    """Windows needs the old file writable during replacement, including rollback."""
+    locked = os.name == "nt" and dest.exists() and not dest.stat().st_mode & 0o200
+    if locked:
+        dest.chmod(0o600)
+    try:
+        if temp is None:
+            dest.unlink(missing_ok=True)
+        else:
+            temp.replace(dest)
+    except BaseException:
+        if locked and dest.exists():
+            dest.chmod(0o400)
+        raise
+
+
 def atomic(dest, data, mode):
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as f:
@@ -40,9 +56,10 @@ def atomic(dest, data, mode):
     try:
         temp.write_bytes(data)
         temp.chmod(mode)
-        temp.replace(dest)
+        replace_managed(dest, temp)
     finally:
-        temp.unlink(missing_ok=True)
+        if temp.exists():
+            replace_managed(temp)
 
 
 def install(source, dry_run, backend=False, transaction=None, commit=None, windows_mermaid=None):
@@ -187,7 +204,7 @@ def restore_files(completed, originals):
             source = Path(original)
             atomic(Path(dest), source.read_bytes(), source.stat().st_mode & 0o777)
         else:
-            Path(dest).unlink(missing_ok=True)
+            replace_managed(Path(dest))
 
 
 def apply_files(files, dry_run, verify, transaction=None):
@@ -195,7 +212,8 @@ def apply_files(files, dry_run, verify, transaction=None):
     for dest, (data, mode) in files.items():
         if dest.is_symlink() or (dest.exists() and not dest.is_file()):
             raise ValueError(f"일반 파일이 아닌 대상이 있습니다: {dest}")
-        if not dest.exists() or dest.read_bytes() != data or (os.name != "nt" and dest.stat().st_mode & 0o777 != mode):
+        mask = 0o200 if os.name == "nt" else 0o777
+        if not dest.exists() or dest.read_bytes() != data or (dest.stat().st_mode ^ mode) & mask:
             updates[dest] = (data, mode)
     for dest in updates:
         print(dest)

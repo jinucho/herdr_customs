@@ -85,9 +85,10 @@ class UpdateTest(unittest.TestCase):
         tool = self.tools/"helper"
         tool.write_bytes(b"before")
         self.info.update(distro="Ubuntu-24.04", files={str(tool):update.digest(b"before")})
-        with patch.object(update,"inspect_wsl",return_value=["v1.8.0","c"*40,["backend.py"],["main"]]) as boundary:
+        with patch.object(update,"inspect_wsl",return_value=["v1.8.0","c"*40,["backend.py"],["main"],[{"file":"backend.py"}]]) as boundary:
             diag = update.diagnose(self.info,{"minimum":{"Herdr":"1.0.0"}})
-            boundary.assert_called_once_with("Ubuntu-24.04")
+            boundary.assert_called_once_with("Ubuntu-24.04",False)
+            self.assertTrue(diag["details"][0]["wsl"])
             self.assertEqual(diag["issues"],["WSL backend.py","WSL 버전 불일치"])
             self.assertEqual(diag["reviews"],["main"])
             self.assertTrue(diag["conflicts"])
@@ -110,6 +111,43 @@ class UpdateTest(unittest.TestCase):
             role.write_text(role.read_text()+"edit\n")
             self.assertEqual(update.inspect_files(self.info),["main.md"])
             self.assertEqual(update.inspect_wsl("Ubuntu")[2],["main.md"])
+
+    def test_readonly_compare_and_restore(self):
+        tool = self.tools/"herdr-policy.cjs"
+        active = self.home/"templates/main.md"
+        files = {tool:(b"original\n",0o644), active:(b"---\ncommand: private\n---\nbody\n",0o644)}
+        update.add_release(files, ROOT, "wsl", {}, commit="a"*40)
+        def apply():
+            with contextlib.redirect_stdout(io.StringIO()):
+                install.apply_files(files,False,lambda:None)
+        apply()
+        info = update.read(self.root/"installed.json")
+        self.assertFalse(tool.stat().st_mode & 0o222)
+        self.assertNotIn(b"private",update.zlib.decompress((self.root/"originals.zlib").read_bytes()))
+        active.write_text("---\ncommand: personal\n---\nbody\n")
+        self.assertEqual(update.inspect_files(info),[])
+        tool.chmod(0o644)
+        self.assertEqual(update.changes(info,self.root)[0]["reason"],"읽기 전용 해제")
+        tool.write_text("local-only\n")
+        with patch.object(update,"compatibility",return_value=({},[])):
+            status=update.dispatch(self.root,"status",[],1000)
+            comparison=update.dispatch(self.root,"compare",[],1001)
+        self.assertNotIn("diff",status["details"][0])
+        self.assertIn("-original",comparison["details"][0]["diff"])
+        self.assertIn("+local-only",comparison["details"][0]["diff"])
+        self.assertNotIn("local-only",(self.root/"updates.json").read_text())
+        real=subprocess.check_output
+        with patch.object(subprocess,"check_output",side_effect=lambda args,**kw:real([sys.executable,"-c",args[-1]],**kw)):
+            self.assertEqual(update.inspect_wsl("Ubuntu",True)[4],comparison["details"])
+        (self.root/"originals.zlib").write_bytes(b"bad")
+        self.assertIn("검증",update.changes(info,self.root,True)[0]["diff"])
+        tool.unlink()
+        self.assertEqual(update.changes(info,self.root)[0]["reason"],"파일 없음")
+        tool.symlink_to(active)
+        self.assertIn("링크",update.changes(info,self.root)[0]["reason"])
+        tool.unlink()
+        apply()
+        self.assertEqual(update.inspect_files(info),[])
 
     def test_windows_failure_reverts_only_matching_backend_transaction(self):
         script = "/mnt/c/한글/install.py"
@@ -208,6 +246,17 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(personal.read_text(),"local prompt\n")
         self.assertEqual(cli("status")["reviews"],["main"])
         self.assertEqual(cli("status")["issues"],[])
+        policy = self.tools/"herdr-policy.cjs"
+        self.assertFalse(policy.stat().st_mode & 0o222)
+        policy.chmod(0o644)
+        policy.write_text(policy.read_text()+"\n// local test\n")
+        self.assertIn("+// local test",cli("compare")["details"][0]["diff"])
+        self.assertTrue(cli("repair",*second.values())["running"])
+        self.assertEqual(finish()["error"],"")
+        self.assertEqual(cli("status")["issues"],[])
+        self.assertFalse(policy.stat().st_mode & 0o222)
+        self.assertEqual(role.read_text(),header+full)
+        self.assertEqual(personal.read_text(),"local prompt\n")
         self.assertEqual(len(list((self.root/"prompt-reviews").glob("main-*.diff"))),1)
         self.assertTrue(cli("rollback",*first.values())["running"])
         result = finish()
