@@ -32,10 +32,14 @@ function setup(platform) {
     exec:async(exe,args,opts)=>{
       if(args[0]==="list") return {code:1};
       events.push({exe,args,opts});
-      if(args[3]==="harnesses") return {code:0,stdout:JSON.stringify({rows:["codex","claude","agy"].map(id=>({
-        id,name:id,method:"네이티브",path:"/example/"+id,version:"1.0.0",
-        token:id==="agy"?"":"preview-"+id,reason:id==="agy"?"unknown":""
-      }))})};
+      if(args[3]==="harnesses") {
+        if(args[5]!=="check") return {code:0,stdout:JSON.stringify({message:args[5]+" 완료",failed:false})};
+        const id=args[6];
+        return {code:0,stdout:JSON.stringify({rows:[{
+          id,name:id,method:"네이티브",path:"/example/"+id,version:"1.0.0",token:"preview-"+id,
+          latest:id==="agy"?"1.0.0":"1.1.0",status:id==="agy"?"current":"available"
+        }]})};
+      }
       return {code:0,stdout:JSON.stringify({...state,alert:args[3]==="auto",running:args[3]==="install"})};
     }};
   function load(file,exports) {
@@ -67,24 +71,53 @@ for (const platform of ["macos","windows"]) {
     send("harnesses");
     await tick();
     const host=platform==="windows"?"wsl":"desktop";
-    assert.deepEqual(Array.from(events.at(-1).args.slice(3)),["harnesses",host]);
+    assert.deepEqual(events.slice(-3).map(e=>Array.from(e.args.slice(3))),
+      ["codex","claude","agy"].map(id=>["harnesses",host,"check",id]));
     const count=events.length;
     click("harness-agy");
+    assert.equal(buttons.get("harness-agy").child,"최신");
     assert.equal(events.length,count);
     assert.equal([...buttons.keys()].filter(k=>/^harness-(codex|claude|agy)$/.test(k)).length,3);
     click("harness-codex");
+    click("harness-codex");
     click("harness-claude");
+    assert.equal(events.length,count+2);
+    assert.deepEqual(Array.from(events[count].args.slice(3)),["harnesses",host,"codex","preview-codex"]);
+    assert.deepEqual(Array.from(events[count+1].args.slice(3)),["harnesses",host,"claude","preview-claude"]);
     await tick();
-    assert.equal(events.length,count+1);
-    assert.deepEqual(Array.from(events.at(-1).args.slice(3)),["harnesses",host,"codex","preview-codex"]);
+    assert.equal(events.length,count+4);
+    assert.deepEqual(Array.from(settings.harnessRows,r=>r.message),["codex 완료","claude 완료",""]);
+    assert.equal(settings.harnessBusy,false);
     if(platform==="windows"){
       click("harness-desktop");
       await tick();
-      assert.deepEqual(Array.from(events.at(-1).args.slice(3)),["harnesses","desktop"]);
+      assert.deepEqual(Array.from(events.at(-1).args.slice(3)),["harnesses","desktop","check","agy"]);
     }
     click("harness-claude");
     await tick();
-    assert.deepEqual(Array.from(events.at(-1).args.slice(3)),["harnesses","desktop","claude","preview-claude"]);
+    assert.deepEqual(Array.from(events.at(-2).args.slice(3)),["harnesses","desktop","claude","preview-claude"]);
+  });
+  test(platform+" protects shared managers and differentiates unknown and newer installations",async()=>{
+    const {settings,cx,events,click,buttons,send}=setup(platform);
+    settings.init({},cx);
+    send("harnesses");
+    await tick();
+    const [codex,claude,agy]=settings.harnessRows;
+    codex.method=claude.method="npm";
+    codex.status="unknown";
+    agy.status="ahead";
+    const count=events.length;
+    click("harness-agy");
+    assert.equal(buttons.get("harness-agy").child,"현재 버전이 높음");
+    assert.equal(buttons.get("harness-codex").child,"직접 업데이트");
+    click("harness-codex");
+    click("harness-claude");
+    assert.equal(buttons.get("harness-claude").child,"관리 도구 사용 중");
+    assert.equal(events.length,count+1);
+    await tick();
+    click("harness-claude");
+    assert.equal(events.length,count+3);
+    await tick();
   });
   test(platform+" compares managed files and requires confirmation before repair",async()=>{
     const {settings,events,click,state}=setup(platform);

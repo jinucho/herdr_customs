@@ -23,6 +23,7 @@ class HarnessTest(unittest.TestCase):
         self.bin = self.home/".local/bin"
         self.bin.mkdir(parents=True)
         env = patch.dict(os.environ, HOME=tmp.name, CODEX_HOME=str(self.home/".codex"),
+                         CLAUDE_CONFIG_DIR=str(self.home/".claude"),
                          PATH=str(self.bin)+os.pathsep+"/usr/bin:/bin", LOCALAPPDATA=str(self.home/"Local"))
         env.start()
         self.addCleanup(env.stop)
@@ -51,11 +52,95 @@ esac
         path.write_text("#!/bin/sh\n"+body+"\n")
         path.chmod(0o755)
 
-    def test_native_isolation_and_stale_selection(self):
+    def install_helper(self):
         helper = self.root/"harness_update.py"
         shutil.copyfile(ROOT/"src/bin/harness_update.py",helper)
         self.info["files"] = {str(helper):updater.digest(helper.read_bytes())}
         (self.root/"installed.json").write_bytes(updater.encode(self.info))
+        return helper
+
+    def test_concurrent_native_updates_and_manager_locks(self):
+        self.install_helper()
+        # Both children must enter update before either can finish.
+        for name, other in (("codex", "claude"), ("claude", "codex")):
+            self.script(self.bin/name, f"""
+case "$1" in
+  --version) echo 1.1.1 ;;
+  --help) echo update ;;
+  update)
+    touch "$HOME/{name}.started"
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        test -f "$HOME/{other}.started" && exit 0
+        sleep 0.1
+    done
+    exit 3 ;;
+esac
+""")
+        rows = updater.run("harnesses", ["desktop"])["rows"]
+        cli = [sys.executable, "-I", "-B", str(ROOT/"src/bin/customs_update.py"), "harnesses", "desktop"]
+        children = [subprocess.Popen([*cli, r["id"], r["token"]], stdout=subprocess.PIPE) for r in rows[:2]]
+        results = [json.loads(child.communicate(timeout=12)[0]) for child in children]
+        for result in results:
+            self.assertFalse(result.get("failure") or result.get("failed"), result)
+        for manager in ("Homebrew", "npm", "WinGet"):
+            with updater.harness_locks(self.root, ["desktop", "codex", manager+".x"]):
+                with self.assertRaises(updater.Busy), updater.harness_locks(self.root):
+                    pass
+                for cli, token in (("codex", "other"), ("claude", manager+".y")):
+                    with self.assertRaises(updater.Busy), updater.harness_locks(self.root, ["desktop", cli, token]):
+                        pass
+                with updater.harness_locks(self.root, ["wsl", "codex", manager+".x"]):
+                    pass
+        with updater.harness_locks(self.root):
+            with self.assertRaises(updater.Busy):
+                updater.run("harnesses", ["desktop", "check", "codex"])
+
+    def test_native_channel_and_read_only_checks(self):
+        config = self.home/".claude/settings.json"
+        config.parent.mkdir()
+        config.write_text('{"autoUpdatesChannel":"stable"}')
+        def check(name):
+            return h.request(self.info, ["desktop", "check", name])["rows"][0]
+        with patch.object(h, "metadata", return_value="1.1.10") as fetch:
+            row = check("claude")
+            self.assertEqual((row["status"], row["latest"], row["channel"]), ("available", "1.1.10", "stable"))
+            self.assertTrue(fetch.call_args.args[0].endswith("/stable"))
+        with patch.object(h, "metadata", side_effect=[TimeoutError(), '{"tag_name":"rust-v1.1.1"}']):
+            self.assertEqual(check("codex")["status"], "current")
+        with patch.object(h.platform, "machine", return_value="ARM64"), \
+                patch.object(h, "metadata", return_value='{"version":"1.0.9"}') as fetch:
+            self.assertEqual(check("agy")["status"], "ahead")
+            self.assertTrue(fetch.call_args.args[0].endswith("/darwin_arm64.json"))
+        for invalid in (TimeoutError(), '{"tag_name":"rust-v1.1.1-beta"}', '{}', 'not json'):
+            with patch.object(h, "metadata", side_effect=[invalid, invalid]):
+                row = check("codex")
+                self.assertEqual(row["status"], "unknown")
+                self.assertNotIn("latest", row)
+        self.assertFalse(self.log.exists())
+
+    def test_package_checks_never_use_install_or_upgrade(self):
+        def latest(method, args, system="windows"):
+            return h.latest_version(dict(id="claude",method=method), args, system, {})
+        with patch.object(h, "metadata", return_value='{"version":"2.0.0"}') as fetch:
+            self.assertEqual(latest("Homebrew", ["brew","upgrade","--cask","claude-code@latest"]), "2.0.0")
+            self.assertTrue(fetch.call_args.args[0].endswith("/claude-code@latest.json"))
+        with patch.object(h, "probe", return_value="버전\n-----\n1.9.0\n1.10.0\n") as probe:
+            self.assertEqual(latest("WinGet", ["winget","upgrade","--id","Anthropic.ClaudeCode"]), "1.10.0")
+            self.assertEqual(probe.call_args.args[0][1], "show")
+            probe.return_value = "  Candidate: 2.1.1-1\n"
+            self.assertEqual(latest("APT", None, "wsl"), "2.1.1")
+            self.assertEqual(probe.call_args.args[0][1], "policy")
+        with patch.object(h, "invoke", return_value=subprocess.CompletedProcess([], 0, '"2.1.0"', "warning")) as npm:
+            self.assertEqual(latest("npm", ["npm","install","-g","@anthropic-ai/claude-code@latest"]), "2.1.0")
+            self.assertEqual(npm.call_args.args[0][1], "view")
+        with patch.object(h.platform, "machine", return_value="x86_64"), \
+                patch.object(h, "metadata", return_value='{"version":"1.5.0"}') as fetch:
+            for system, target in (("windows", "windows_amd64"), ("wsl", "linux_amd64")):
+                h.latest_version(dict(id="agy", method="네이티브"), [], system, {})
+                self.assertTrue(fetch.call_args.args[0].endswith("/"+target+".json"))
+
+    def test_native_isolation_and_stale_selection(self):
+        helper = self.install_helper()
         def request(*args):
             return updater.run("harnesses",["desktop",*args])
         rows = request()["rows"]

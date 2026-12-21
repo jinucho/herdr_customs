@@ -1,6 +1,6 @@
 """Herdr Customs desktop updater. Checking a tag never runs its installer."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import difflib
 import hashlib
 import inspect
@@ -105,9 +105,9 @@ class Busy(ValueError):
 
 
 @contextmanager
-def locked(root, wait=False):
+def locked(root, wait=False, *, name="update"):
     # An OS lock is released on exit, including a crash. Never delete the lock inode.
-    with (root / "update.lock").open("a+b") as lock:
+    with (root / (name + ".lock")).open("a+b") as lock:
         try:
             if os.name == "nt":
                 import msvcrt
@@ -118,6 +118,34 @@ def locked(root, wait=False):
                 fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except OSError:
             raise Busy("업데이트를 처리 중입니다. 잠시 후 다시 확인하세요.") from None
+        yield
+
+
+HARNESS_HOSTS = ("desktop", "wsl")
+HARNESS_IDS = ("codex", "claude", "agy")
+
+
+@contextmanager
+def harness_locks(root, args=None, wait=False):
+    # A Customs installation needs every CLI idle. Per-CLI updates only exclude
+    # their own executable and, where applicable, their shared package manager.
+    with ExitStack() as locks:
+        if args is None:
+            for host in HARNESS_HOSTS:
+                for cli in (*HARNESS_IDS, "scan"):
+                    locks.enter_context(locked(root, wait, name=f"harness-{host}-{cli}"))
+        else:
+            if len(args) not in (1, 3) or args[0] not in HARNESS_HOSTS:
+                raise ValueError("업데이트할 환경과 하네스를 확인하세요.")
+            host = args[0]
+            cli = "scan" if len(args) == 1 else args[2] if args[1] == "check" else args[1]
+            if len(args) == 3 and cli not in HARNESS_IDS:
+                raise ValueError("하네스 선택을 확인하세요.")
+            locks.enter_context(locked(root, name=f"harness-{host}-{cli}"))
+            if len(args) == 3 and args[1] != "check":
+                group = args[2].partition(".")[0]
+                if group in ("Homebrew", "npm", "WinGet"):
+                    locks.enter_context(locked(root, name=f"harness-{host}-{group}"))
         yield
 
 
@@ -412,7 +440,7 @@ def launch_worker(token, root):
 
 
 def worker(root, token):
-    with locked(root, wait=True):
+    with locked(root, wait=True), harness_locks(root, wait=True):
         state = read(root / "updates.json")
         job = state.get("job")
         if not job or job["token"] != token:
@@ -440,8 +468,8 @@ def run(action, args):
         return worker(root, args[0])
     now = int(time.time())
     try:
-        with locked(root):
-            if action == "harnesses":
+        if action == "harnesses":
+            with harness_locks(root, args):
                 job = read(root / "updates.json", {}).get("job")
                 if job and now-job["started"] < 120:
                     raise Busy("Herdr Customs 설치가 끝나면 다시 확인하세요.")
@@ -450,6 +478,10 @@ def run(action, args):
                 if helper.is_symlink() or digest(helper.read_bytes()) != info["files"].get(str(helper)):
                     raise ValueError("업데이트 탭에서 하네스 도구를 복구하세요.")
                 return runpy.run_path(str(helper))["request"](info, args)
+        with locked(root):
+            if action in ("install", "rollback", "repair"):
+                with harness_locks(root):
+                    return dispatch(root, action, args, now)
             return dispatch(root, action, args, now)
     except Busy:
         if action not in ("auto", "poll", "status"):

@@ -1,18 +1,114 @@
 """Resolve the CLI Herdr launches. Accept a provider and a preview ID, never a command."""
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shlex
 import subprocess
 import sys
+from urllib.request import Request, urlopen
 
 NAMES = {"codex": "Codex", "claude": "Claude Code", "agy": "agy"}
 CASKS = {"codex": ("codex",), "claude": ("claude-code", "claude-code@latest"), "agy": ("antigravity-cli",)}
 NPM = {"codex": "@openai/codex", "claude": "@anthropic-ai/claude-code"}
 WINGET = {"codex": "OpenAI.Codex", "claude": "Anthropic.ClaudeCode"}
 WINGET_UPDATE_NOT_APPLICABLE = 0x8A15002B
+AGY_RELEASES = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
+LOOKUP_ERRORS = (OSError, ValueError, KeyError, TypeError, http.client.HTTPException, subprocess.SubprocessError)
+
+
+def metadata(url):
+    # Only read release metadata. Never run a command or download a binary from the response.
+    with urlopen(Request(url, headers={"User-Agent": "Herdr-Customs"}), timeout=6) as response:
+        raw = response.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            raise ValueError("metadata too large")
+        return raw.decode("utf8").strip()
+
+
+def claude_channel(env, system):
+    config = Path(env.get("CLAUDE_CONFIG_DIR") or Path.home()/".claude")
+    managed = {"macos": Path("/Library/Application Support/ClaudeCode"),
+               "wsl": Path("/etc/claude-code"),
+               "windows": Path(env.get("ProgramFiles", "C:/Program Files"))/"ClaudeCode"}[system]
+    channel = "latest"
+    for path in (config/"settings.json", managed/"managed-settings.json"):
+        if path.is_file():
+            settings = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(settings, dict):
+                raise ValueError("settings")
+            channel = settings.get("autoUpdatesChannel", channel)
+    if channel not in ("latest", "stable"):
+        raise ValueError("channel")
+    return channel
+
+
+def latest_version(row, argv, system, env):
+    name, method = row["id"], row["method"]
+    if method == "Homebrew":
+        cask = argv[-1]
+        return json.loads(metadata(f"https://formulae.brew.sh/api/cask/{cask}.json"))["version"]
+    if method == "npm":
+        result = invoke([argv[0], "view", argv[-1], "version", "--json", "--fetch-retries=0"], env)
+        if result.returncode:
+            raise ValueError("npm")
+        return json.loads(result.stdout)
+    if method == "WinGet":
+        # --versions yields a version-only table even on localized systems.
+        raw = probe([argv[0], "show", *argv[2:], "--versions"], env)
+        versions = re.findall(r"(?m)^\s*(\d+\.\d+\.\d+)\s*$", raw)
+        return max(versions, key=version_key)
+    if method == "APT":
+        result = probe(["/usr/bin/apt-cache", "policy", "claude-code"], dict(env, LC_ALL="C"))
+        match = re.search(r"Candidate:\s*(\d+\.\d+\.\d+)(?:-\S+)?\s", result+"\n")
+        if not match:
+            raise ValueError("apt")
+        return match[1]
+    if method != "네이티브":
+        raise ValueError("unknown")
+    if name == "codex":
+        def release(url):
+            tag = json.loads(metadata(url))["tag_name"]
+            if not isinstance(tag, str) or not tag.startswith("rust-v"):
+                raise ValueError("tag_name")
+            return tag.removeprefix("rust-v")
+        try:
+            return release("https://releases.openai.com/codex/channels/latest")
+        except LOOKUP_ERRORS:
+            return release("https://api.github.com/repos/openai/codex/releases/latest")
+    if name == "claude":
+        row["channel"] = claude_channel(env, system)
+        return metadata("https://downloads.claude.ai/claude-code-releases/" + row["channel"])
+    os_id = {"windows": "windows", "macos": "darwin", "wsl": "linux"}[system]
+    arch = {"aarch64":"arm64", "arm64":"arm64", "x86_64":"amd64", "amd64":"amd64"}[platform.machine().lower()]
+    return json.loads(metadata(f"{AGY_RELEASES}/{os_id}_{arch}.json"))["version"]
+
+
+def version_key(value):
+    match = re.fullmatch(r"v?(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:\+[a-zA-Z0-9.-]+)?", value)
+    if not match:
+        raise ValueError("version")
+    return tuple(map(int, match.groups()))
+
+
+def check_version(info, name, env):
+    row, argv = inspect_cli(info, name, env)
+    if not argv and row["method"] != "APT":
+        return row
+    try:
+        latest = latest_version(row, argv, info["platform"], env)
+        target = version_key(latest)
+        current = version_key(row["version"])
+        row["latest"] = latest
+        row["status"] = "available" if target > current else "current" if target == current else "ahead"
+        if row["method"] == "APT" and row["status"] != "available":
+            row["reason"] = ""
+    except LOOKUP_ERRORS:
+        row["status"] = "unknown"
+    return row
 
 
 def host_environment(info):
@@ -121,7 +217,7 @@ def plan(name, path, platform, env):
     if platform == "wsl" and name == "claude" and path == Path("/usr/bin/claude"):
         owner = invoke(["/usr/bin/dpkg-query","-S",str(path)], env)
         if owner.returncode == 0 and owner.stdout.startswith("claude-code:"):
-            raise ValueError("APT 관리 · Ubuntu에서 sudo apt install --only-upgrade claude-code 실행")
+            return "APT", None
     local_exe = windows and real == (home/".local/bin").resolve()/(name+".exe")
     if name == "codex":
         root = Path(env.get("CODEX_HOME") or home/".codex")/"packages/standalone"
@@ -155,11 +251,17 @@ def inspect_cli(info, name, env):
             raise ValueError("버전을 확인할 수 없습니다.")
         row["version"] = match[0]
         row["method"], argv = plan(name, path, info["platform"], env)
+        if not argv:
+            row["reason"] = "Ubuntu에서 sudo apt install --only-upgrade claude-code 실행"
+            return row, None
         row["command"] = " ".join([Path(argv[0]).name, *argv[1:]])
         st = path.stat()
         key = [info["platform"], name, str(path), str(path.resolve()), st.st_mtime_ns, st.st_size,
                row["version"], argv]
-        row["token"] = hashlib.sha256(json.dumps(key).encode()).hexdigest()
+        # The desktop locks this manager before invoking WSL. Recompute and match
+        # the entire token here, including the manager, before running an update.
+        group = name if row["method"] == "네이티브" else row["method"]
+        row["token"] = group + "." + hashlib.sha256(json.dumps(key).encode()).hexdigest()
         return row, argv
     except subprocess.TimeoutExpired:
         row["reason"] = "조회 시간 초과"
@@ -172,6 +274,8 @@ def inspect_cli(info, name, env):
 
 def manage(info, args):
     env = host_environment(info)
+    if len(args) == 2 and args[0] == "check" and args[1] in NAMES:
+        return dict(rows=[check_version(info, args[1], env)])
     message = ""
     failed = False
     if args:
@@ -191,9 +295,9 @@ def manage(info, args):
                 message += "파일 사용 중이거나 권한이 필요할 수 있습니다. " + before["command"]
         except subprocess.TimeoutExpired:
             failed, message = True, NAMES[name]+" 업데이트 시간 초과 · 버전을 다시 확인하세요."
-    rows = [inspect_cli(info, key, env)[0] for key in NAMES]
+    rows = [inspect_cli(info, key, env)[0] for key in ([name] if args else NAMES)]
     if args and not failed:
-        after = next(r for r in rows if r["id"] == name)
+        after = rows[0]
         if not after["version"]:
             failed, message = True, NAMES[name]+" 실행 경로와 설치 결과를 확인하세요."
         elif after["version"] == before["version"]:

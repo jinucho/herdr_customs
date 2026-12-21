@@ -156,27 +156,51 @@ export function updatesDialog(view,t) {
     .child(settingsTabs(view,t)).child(status).child(footer);
 }
 
+const harnessNames={codex:"Codex",claude:"Claude Code",agy:"agy"};
+
+function managerBusy(view,row) {
+  return ["Homebrew","npm","WinGet"].includes(row.method) &&
+    view.harnessRows.some(other=>other!==row && other.pending==="update" && other.method===row.method);
+}
+
+function canUpdate(view,row) {
+  return row.token && !row.pending && !["current","ahead"].includes(row.status) && !managerBusy(view,row);
+}
+
 export function refreshHarnesses(view,cx,row=null) {
-  if (view.harnessBusy || (row && !row.token)) return;
+  if (row ? !canUpdate(view,row) : view.harnessBusy) return;
   const host=view.harnessHost;
-  view.harnessBusy=row?.id || "scan";
-  view.harnessError="";
-  view.harnessMessage="";
+  if (!row) view.harnessRows=Object.entries(harnessNames).map(([id,name])=>({id,name,pending:"check"}));
+  view.harnessBusy=true;
+  for (const item of row?[row]:view.harnessRows) {
+    item.pending=row?"update":"check";
+    item.message="";
+    item.failed=false;
+    cx.spawn(async cx=>{
+      try {
+        if (row) {
+          const result=await requestUpdate("harnesses",host,item.id,item.token);
+          item.message=result.message;
+          item.failed=result.failed;
+        }
+        const result=await requestUpdate("harnesses",host,"check",item.id);
+        const next=result.rows.find(r=>r.id===item.id);
+        if (!next) throw Error("설치 정보를 다시 확인하세요.");
+        Object.assign(item,{latest:"",channel:"",status:"",command:""},next);
+      } catch (e) {
+        item.failed=true;
+        item.message=String(e.message || e).slice(0,200);
+        item.token="";
+        item.status="unknown";
+        item.latest="";
+      } finally {
+        item.pending=null;
+        view.harnessBusy=view.harnessRows.some(r=>r.pending);
+        cx.notify();
+      }
+    });
+  }
   cx.notify();
-  cx.spawn(async cx=>{
-    try {
-      const result=await requestUpdate("harnesses",host,...(row?[row.id,row.token]:[]));
-      view.harnessRows=result.rows;
-      if (result.failed) view.harnessError=result.message;
-      else view.harnessMessage=result.message;
-    } catch (e) {
-      view.harnessError=String(e.message || e).slice(0,200);
-      view.harnessRows=[];
-    } finally {
-      view.harnessBusy=null;
-      cx.notify();
-    }
-  });
 }
 
 export function harnessDialog(view,t) {
@@ -192,21 +216,36 @@ export function harnessDialog(view,t) {
   }).when(key===host,el=>el.bg(t.selected).text_color(t.accent));
   const list=v_flex().id("harness-list").flex_1().min_h(0).overflow_y_scroll().gap(8);
   for (const row of view.harnessRows || []) {
-    const updating=view.harnessBusy===row.id;
-    const label=updating?"업데이트 중…":row.token?"업데이트":"확인 필요";
+    const available=row.status==="available", unknown=row.status==="unknown";
+    const active=Boolean(canUpdate(view,row));
+    const label=row.pending==="check"?"확인 중…":row.pending?"업데이트 중…"
+      :row.status==="current"?"최신":row.status==="ahead"?"현재 버전이 높음"
+      :managerBusy(view,row)?"관리 도구 사용 중":!row.token?"확인 필요"
+      :unknown?"직접 업데이트":"업데이트";
+    const version=available?row.version+" → "+row.latest:row.version;
+    const method=row.method==="APT"?"APT 로컬 목록":row.method;
+    const detail=[version,method,unknown?"최신 버전 확인 불가":row.channel?row.channel+" 채널":""].filter(Boolean).join("  ·  ");
+    const tip=[row.path,row.latest?"배포 버전 "+row.latest:"",row.reason || row.command].filter(Boolean).join("\n");
     list.child(h_flex().flex_none().items_center().p(12).gap(14).rounded(7).bg(t.surface)
-      .child(v_flex().min_w(0).flex_1().gap(6)
+      .child(v_flex().min_w(0).flex_1().gap(5)
         .child(h_flex().items_center().gap(12)
           .child(div().text_size(14).font_semibold().child(row.name))
-          .child(div().text_size(12).text_color(t.muted).child([row.version,row.method].filter(Boolean).join("  ·  "))))
+          .child(div().min_w(0).truncate().text_size(12).text_color(available?t.accent:unknown?t.working:t.muted)
+            .tooltip(tip).child(detail)))
         .child(div().text_size(11.5).truncate().text_color(row.reason?t.working:t.muted)
-          .tooltip([row.path,row.reason || row.command].filter(Boolean).join("\n")).child(row.reason || row.path)))
-      .child(action(row.id,label,cx=>refreshHarnesses(view,cx,row),busy || !row.token)
-        .accessibility_label(row.name+" "+label).tooltip(row.reason || row.command)
-        .when(Boolean(row.token),el=>el.bg(t.selected).text_color(t.accent))));
+          .tooltip(tip).child(row.reason || row.path || (row.pending?"설치 경로와 버전 확인 중…":"다시 확인을 눌러주세요.")))
+        .when(Boolean(row.message),el=>el.child(div().text_size(11.5).truncate()
+          .text_color(row.failed?t.blocked:t.muted).tooltip(row.message).child(row.message))))
+      .child(action(row.id,label,cx=>refreshHarnesses(view,cx,row),!active)
+        .accessibility_label(row.name+" "+label).tooltip(tip)
+        .when(active,el=>el.bg(t.selected).text_color(t.accent))));
   }
-  const message=view.harnessBusy==="scan"?"설치 경로와 버전을 확인하고 있습니다…"
-    :view.harnessError || view.harnessMessage || "선택한 환경의 CLI만 업데이트합니다. 실행 중인 세션은 그대로 유지됩니다.";
+  const rows=view.harnessRows || [];
+  const count=rows.filter(r=>r.pending==="update").length;
+  const message=count?count+"개 업데이트 중 · 같은 패키지 관리자는 한 번에 하나씩 실행합니다."
+    :busy?"설치 버전과 배포 버전을 비교하고 있습니다…"
+    :rows.some(r=>r.status==="unknown")?"조회하지 못한 버전은 다시 확인하거나 직접 업데이트할 수 있습니다."
+    :"선택한 환경의 CLI만 업데이트합니다. 실행 중인 세션은 그대로 유지됩니다.";
   return v_flex().size_full().p(20).gap(14).bg(t.popover).text_color(t.foreground).text_size(12.5)
     .child(settingsTabs(view,t))
     .child(h_flex().gap(7).items_center()
@@ -215,6 +254,6 @@ export function harnessDialog(view,t) {
       .child(div().flex_1()).child(action("scan","다시 확인",cx=>refreshHarnesses(view,cx))))
     .child(list)
     .child(h_flex().gap(10).items_center()
-      .child(div().flex_1().min_w(0).text_size(12).text_color(view.harnessError?t.blocked:t.muted).child(message))
+      .child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).child(message))
       .child(action("close","닫기",()=>closeOverlay(props().overlay),false)));
 }
