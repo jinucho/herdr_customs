@@ -19,6 +19,43 @@ from windows import setup
 
 @unittest.skipIf(os.name == "nt", "Run this test in WSL or macOS")
 class InstallTest(unittest.TestCase):
+    def test_windows_mode_selection(self):
+        with (patch.object(setup,"ubuntu_registered",return_value=False) as registered,
+              patch.object(install.updater,"read",return_value={}) as read):
+            self.assertIsNone(setup.select_distro(False,None))
+            registered.return_value=True
+            self.assertEqual(setup.select_distro(False,None),"Ubuntu")
+            registered.reset_mock()
+            read.return_value={"platform":"windows","distro":None}
+            self.assertIsNone(setup.select_distro(False,None))
+            self.assertEqual(setup.select_distro(False,"Ubuntu-24.04"),"Ubuntu-24.04")
+            read.return_value={"platform":"windows","distro":"Ubuntu-24.04"}
+            self.assertEqual(setup.select_distro(False,None),"Ubuntu-24.04")
+            self.assertIsNone(setup.select_distro(True,None))
+            registered.assert_not_called()
+
+    def test_standalone_windows_never_invokes_wsl(self):
+        with tempfile.TemporaryDirectory(prefix="Herdr 단독 ") as tmp:
+            home = Path(tmp)
+            app = home/"herdr-app"
+            (app/"mods/tabs").mkdir(parents=True)
+            (app/"mods/tabs/main.js").touch()
+            env = dict(HOME=tmp, LOCALAPPDATA=tmp, APPDATA=tmp, HERDR_APP_HOME=str(app),
+                       XDG_CONFIG_HOME=str(home/"config"))
+            with (patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()),
+                  patch.object(setup,"resolve",side_effect=lambda exe,*args:str(home/exe)),
+                  patch.object(setup.subprocess,"check_output",side_effect=["a"*40,b'{"roles":[1,2,3,4,5]}']) as out,
+                  patch.object(setup.subprocess,"run") as run):
+                setup.install_windows(ROOT,None,False,install.apply_files,install.add_desktop_ui)
+                for call in out.call_args_list + run.call_args_list:
+                    self.assertNotIn("wsl.exe",call.args[0])
+                info = install.updater.read(install.updater.state_dir()/"installed.json")
+                self.assertIsNone(info["distro"])
+                self.assertEqual(install.updater.inspect_files(info),[])
+                self.assertTrue((app/"herdr-role-models").is_file())
+                self.assertNotIn("wsl.localhost",(app/"windows-role.cjs").read_text())
+                self.assertEqual(len(list((home/"config/herdr-core/templates").glob("*.md"))),5)
+
     def test_migration_preserves_notes_without_replaying_old_edits(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -90,6 +127,50 @@ class InstallTest(unittest.TestCase):
             self.assertEqual((app/"herdr-history.cjs").read_bytes(),(ROOT/"src/bin/herdr-history.cjs").read_bytes())
             for file in app.rglob("*.*js"):
                 self.assertNotRegex(file.read_text(), r"@[A-Z_]+@")
+
+    def test_attach_wsl_imports_only_missing_settings_and_rolls_back(self):
+        with tempfile.TemporaryDirectory(prefix="Herdr 연결 ") as tmp:
+            root = Path(tmp)
+            config, win = root/"ubuntu", root/"Windows 사용자"
+            roles = Path("herdr-core/templates")
+            notes = Path("herdr-customs/instructions")
+            for host in (win, config):
+                (host/roles).mkdir(parents=True)
+                (host/notes).mkdir(parents=True)
+            for role, cmd in {
+                    "main":r"""'C:\My Bin\codex.exe' --model gpt-6.3-astra -c 'model_reasoning_effort="high"' --windows-extra""",
+                    "code":"claude.exe --model claude-sonnet-5-5 --effort high",
+                    "reviewer":"agy.exe --model gemini-3-hydrogen-high",
+                    "architect":"codex.exe --model gpt-6.3-astra"}.items():
+                (win/roles/(role+".md")).write_text("---\ndescription: test\ncommand: "+cmd+"\n---\nold body\n")
+            (win/notes/"main.md").write_text("local extra")
+            (win/notes/"common.md").write_text("windows")
+            (config/notes/"common.md").write_text("ubuntu")
+            existing = config/roles/"architect.md"
+            existing.write_text("---\ncommand: codex --model gpt-6.2-sol --sandbox read-only\n---\noriginal\n")
+            tools = {name:"/usr/bin/"+name for name in ("claude","codex","agy")}
+            with patch.dict(os.environ, HOME=tmp), contextlib.redirect_stdout(io.StringIO()):
+                files = {}
+                extras = install.templates.stage(files, ROOT, config, root/"state", tools, None, ["--no-daemon"], win)
+                files.update(extras)
+                token = "a"*32
+                install.apply_files(files, False, lambda:None, token)
+                main = (config/roles/"main.md").read_text()
+                self.assertIn("/usr/bin/codex --no-daemon --model gpt-6.3-astra --sandbox workspace-write",main)
+                self.assertIn('model_reasoning_effort="high"',main)
+                self.assertNotIn("windows-extra",main)
+                self.assertNotIn("old body",main)
+                self.assertIn("/usr/bin/claude --model claude-sonnet-5-5 --name herdr-code --effort high",
+                              (config/roles/"code.md").read_text())
+                self.assertIn("/usr/bin/agy --model gemini-3-hydrogen-high --mode plan",(config/roles/"reviewer.md").read_text())
+                self.assertIn("gpt-6.2-sol",existing.read_text())
+                self.assertEqual((config/notes/"common.md").read_text(),"ubuntu")
+                self.assertEqual((config/notes/"main.md").read_text(),"local extra")
+                install.restore_backend(token)
+                self.assertFalse((config/notes/"main.md").exists())
+                self.assertFalse((config/roles/"main.md").exists())
+                self.assertEqual((win/notes/"main.md").read_text(),"local extra")
+                self.assertTrue(existing.read_text().endswith("original\n"))
 
     def test_wsl_backend_takeover(self):
         with tempfile.TemporaryDirectory(prefix="Herdr Ubuntu ") as tmp:

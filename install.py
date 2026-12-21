@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install Herdr Customs on macOS or on Windows with a WSL backend."""
+"""Install Herdr Customs on macOS or Windows, optionally including WSL."""
 import argparse
 import json
 import os
@@ -13,6 +13,7 @@ import re
 from datetime import datetime
 from src.bin import customs_update as updater
 from src.roles import templates
+from src.roles.templates import split_template
 
 ROLES = ("main", "code", "planner", "architect", "reviewer")
 MODS = {
@@ -62,7 +63,7 @@ def atomic(dest, data, mode):
             replace_managed(temp)
 
 
-def install(source, dry_run, backend=False, transaction=None, commit=None, windows_mermaid=None):
+def install(source, dry_run, backend=False, transaction=None, commit=None, windows_mermaid=None, seed_config=None):
     if sys.version_info < (3, 11):
         raise ValueError("Python 3.11 이상이 필요합니다.")
     home = Path.home()
@@ -107,31 +108,7 @@ def install(source, dry_run, backend=False, transaction=None, commit=None, windo
     add(tps / "herdr-tps.cjs", (source / "src/bin/herdr-tps.cjs").read_text(encoding="utf8"))
     add(tps / "agy-tps.cjs", (source / "src/bin/agy-tps.cjs").read_text(encoding="utf8"))
     add(tps / "collect", "#!/bin/sh\nexec " + shlex.join([tools["node"], str(tps/"herdr-tps.cjs")]) + "\n", 0o755)
-    roles_dir = source / "src/roles"
-    defaults = json.loads((roles_dir / "defaults.json").read_text(encoding="utf8"))
-    worker_rules = (roles_dir / "worker-rules.md").read_text(encoding="utf8").strip()
-    extras = {}
-    state = updater.state_dir()
-    for role in ROLES:
-        dest = config / "herdr-core/templates" / (role+".md")
-        base = state / "prompts" / (role+".md")
-        incoming = (roles_dir / (role+".md")).read_text(encoding="utf8").strip()
-        if role != "main":
-            incoming += "\n\n" + worker_rules
-        incoming += "\n"
-        if dest.exists():
-            header, body = split_template(dest.read_text(encoding="utf8"))
-            header = templates.refresh_command(header, tools, executable)
-            previous = base.read_text(encoding="utf8") if base.exists() else incoming
-            templates.migrate(role, body, previous, incoming, config, state, extras)
-        else:
-            settings = defaults[role]
-            command = settings["command"].replace("@FRESH@", " --no-daemon" if fresh else "")
-            for key in ("claude", "codex"):
-                command = command.replace("@"+key.upper()+"_CMD@", shlex.quote(tools[key]))
-            header = "---\ndescription: "+settings["description"]+"\ncommand: "+command+"\n---\n"
-        add(dest, header+incoming, dest.stat().st_mode & 0o777 if dest.exists() else 0o644)
-        add(base, incoming, 0o600)
+    extras = templates.stage(files, source, config, updater.state_dir(), tools, executable, fresh, seed_config)
 
     mods = ()
     if not backend:
@@ -249,13 +226,6 @@ def apply_files(files, dry_run, verify, transaction=None):
         raise
 
 
-def split_template(text):
-    match = re.match(r"\A(---\n.*?\n---\n)(.*)\Z", text, re.S)
-    if not match:
-        raise ValueError("Invalid local role template")
-    return match.groups()
-
-
 def merge_layout(local, base, incoming, role):
     if incoming == base or local == incoming:
         return local
@@ -308,8 +278,11 @@ def manage_layout(files, target, source):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Install or update Herdr customizations.")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--wsl-distro", default="Ubuntu")
+    host = parser.add_mutually_exclusive_group()
+    host.add_argument("--wsl-distro", help="Install Windows and this WSL distribution")
+    host.add_argument("--windows-only", action="store_true", help="Use only Windows tools and local role settings")
     parser.add_argument("--wsl-backend", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--seed-config", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--windows-mermaid", nargs=2, help=argparse.SUPPRESS)
     parser.add_argument("--transaction", help=argparse.SUPPRESS)
     parser.add_argument("--source-commit", help=argparse.SUPPRESS)
@@ -318,12 +291,16 @@ if __name__ == "__main__":
     try:
         source = Path(__file__).resolve().parent
         if os.name == "nt":
-            from windows.setup import install_windows
-            install_windows(source, args.wsl_distro, args.dry_run, apply_files, add_desktop_ui)
+            from windows.setup import install_windows, select_distro
+            distro = select_distro(args.windows_only, args.wsl_distro)
+            install_windows(source, distro, args.dry_run, apply_files, add_desktop_ui)
+        elif args.windows_only or args.wsl_distro is not None:
+            raise ValueError("Windows 설치 옵션은 Windows PowerShell에서 사용하세요.")
         elif args.restore_wsl and args.wsl_backend and not args.dry_run:
             restore_backend(args.restore_wsl)
         elif sys.platform == "darwin" or args.wsl_backend:
-            install(source, args.dry_run, args.wsl_backend, args.transaction, args.source_commit, args.windows_mermaid)
+            install(source, args.dry_run, args.wsl_backend, args.transaction, args.source_commit, args.windows_mermaid,
+                    args.seed_config if args.wsl_backend else None)
         else:
             raise ValueError("Windows + WSL에서는 Windows에서 install.py를 실행하세요.")
     except (ValueError, OSError, subprocess.SubprocessError) as error:

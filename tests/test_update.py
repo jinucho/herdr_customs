@@ -149,6 +149,17 @@ class UpdateTest(unittest.TestCase):
         apply()
         self.assertEqual(update.inspect_files(info),[])
 
+    def test_standalone_windows_repair_keeps_windows_only(self):
+        self.info.update(platform="windows", distro=None, app=str(self.app), config="")
+        (self.root/"installed.json").write_bytes(update.encode(self.info))
+        with (patch.object(update,"fetch_release",return_value={}),patch.object(update,"git"),
+              patch.object(update,"compatibility",return_value=({},[])),
+              patch.object(subprocess,"run") as run):
+            run.return_value.returncode = 0
+            update.apply_release(self.info,update.identity(self.info))
+            self.assertEqual([c.args[0][3:] for c in run.call_args_list],
+                             [["--windows-only","--dry-run"],["--windows-only"]])
+
     def test_windows_failure_reverts_only_matching_backend_transaction(self):
         script = "/mnt/c/한글/install.py"
         paths = [script, json.dumps(["/home/test","/home/test/.config","/usr/bin/node"]), "a"*40]

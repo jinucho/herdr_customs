@@ -1,6 +1,6 @@
-// The null machine is Windows. Only a missing space defaults to Ubuntu.
+// The null machine is Windows. Default to Ubuntu only on dual installations.
 export function activeMachine(space) {
-  return space ? space.machine ?? null : "wsl";
+  return space ? space.machine ?? null : "@DISTRO@" ? "wsl" : null;
 }
 
 // PowerShell tracks its own location separately from the process directory

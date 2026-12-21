@@ -57,3 +57,16 @@ def flags(provider, effort):
     if provider == 'codex':
         return ['-c', 'model_reasoning_effort=' + json.dumps(effort)]
     return ['--effort', effort]
+
+
+def role_command(role, provider, cli, model, fresh):
+    """Rebuild host-specific defaults without importing another host's CLI arguments."""
+    checking = role in ('planner', 'architect', 'reviewer')
+    if provider == 'agy':
+        return [cli, '--model', model] + (['--mode', 'plan'] if checking else [])
+    if provider == 'claude':
+        return [cli, '--model', model, '--name', f'herdr-{role}'] + (['--permission-mode', 'plan'] if checking else [])
+    if provider == 'codex':
+        return [cli, *fresh, '--model', model, '--sandbox', 'read-only' if checking else 'workspace-write',
+                '--ask-for-approval', 'on-request']
+    raise ValueError('지원하지 않는 CLI입니다.')

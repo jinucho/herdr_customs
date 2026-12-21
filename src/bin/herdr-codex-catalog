@@ -41,7 +41,7 @@ def catalog():
     except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
         pass
     cache = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex") / "models_cache.json"
-    return details(json.loads(cache.read_text()), 'cache')
+    return details(json.loads(cache.read_bytes()), 'cache')
 
 
 if __name__ == "__main__":

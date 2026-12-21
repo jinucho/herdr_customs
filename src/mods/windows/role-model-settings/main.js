@@ -5,7 +5,11 @@ import { Button, Select, Popup, h_flex, v_flex } from "gpui-base";
 import { exec, theme, props, closeOverlay, setShared, notify, nextCommand, window } from "herdr";
 
 const APP = "@APP@";
-const TOOL = "@BIN@/herdr-role-models";
+function runModels(args, timeout, tool="herdr-role-models") {
+  return "@DISTRO@"
+    ? exec("@BIN@/"+tool, args, {on:"wsl",timeout})
+    : exec("@PYTHON@", ["-B","-X","utf8","@APP_HOME@\\"+tool,...args], {timeout});
+}
 const ORDER = ["main", "code", "planner", "architect", "reviewer"];
 const LABELS = {main:"메인", code:"구현", planner:"플래닝", architect:"아키텍처", reviewer:"리뷰"};
 const DEFAULTS = {main:"claude-opus-5-5", code:"claude-opus-5-5", planner:"claude-fable-5-2", architect:"gpt-6-astra", reviewer:"gpt-6-astra"};
@@ -66,6 +70,7 @@ export default class ModelSettings extends View {
     this.dialog=props() || _props || {};
     this.mode=this.dialog.mode;
     this.distro="@DISTRO@";
+    this.platform="windows";
     this.harnessHost=this.distro && this.dialog.wsl?"wsl":"desktop";
     if(this.mode==="takeover") this.loadContexts(cx);
     else if(this.mode==="agy-history") this.loadHistory(cx);
@@ -151,7 +156,7 @@ export default class ModelSettings extends View {
     this.loading = true; this.error = ""; cx.notify();
     cx.spawn(async cx => {
       try {
-        const r = await exec(TOOL, ["list"], {on:"wsl", timeout:10000});
+        const r = await runModels(["list"], 10000);
         if(r.code !== 0) throw new Error(r.stderr.trim() || "설정을 읽지 못했습니다.");
         this.snapshot = JSON.parse(r.stdout);
         for(const role of this.snapshot.roles) {
@@ -178,7 +183,7 @@ export default class ModelSettings extends View {
   }
 
   async readAgy() {
-    const r = await exec(TOOL, ["agy-models"], {on:"wsl",timeout:20000});
+    const r = await runModels(["agy-models"], 20000);
     if (r.code !== 0) throw Error("agy 조회 실패");
     const rows = JSON.parse(r.stdout);
     if (!Array.isArray(rows)) throw Error("agy 목록 오류");
@@ -188,7 +193,7 @@ export default class ModelSettings extends View {
   }
 
   async readCodex() {
-    const response = await exec("@BIN@/herdr-codex-catalog", [], {on:"wsl",timeout:12000});
+    const response = await runModels([], 12000, "herdr-codex-catalog");
     if (response.code !== 0) throw Error("Codex 조회 실패");
     const {ids,source,efforts} = JSON.parse(response.stdout);
     const valid = ids.filter(id=>modelRow(id)?.vendor === "OpenAI");
@@ -248,7 +253,7 @@ export default class ModelSettings extends View {
     this.saving = true; this.error = ""; cx.notify();
     cx.spawn(async cx => {
       try {
-        const r = await exec(TOOL, ["save", "--payload", JSON.stringify({revision:this.snapshot.revision,models,efforts:this.efforts})], {on:"wsl",timeout:35000});
+        const r = await runModels(["save", "--payload", JSON.stringify({revision:this.snapshot.revision,models,efforts:this.efforts})], 35000);
         if(r.code !== 0) throw new Error(r.stderr.trim() || "모델 설정을 저장하지 못했습니다.");
         this.snapshot = JSON.parse(r.stdout);
         setShared("role-launcher.models", this.snapshot);
@@ -408,7 +413,7 @@ export default class ModelSettings extends View {
       .child(v_flex().gap(4).text_size(11).text_color(t.muted)
         .child(this.catalogNote)
         .when(!once,el=>el.child("아키텍처와 리뷰는 각각 새 세션으로 열립니다. 모델 이용 권한은 계정에 따라 다릅니다.")))
-      .when(this.loading,el=>el.child(div().text_size(12).child("WSL에서 설정을 읽는 중…")))
+      .when(this.loading,el=>el.child(div().text_size(12).child((this.distro?"WSL":"Windows")+"에서 설정을 읽는 중…")))
       .when(Boolean(this.error),el=>el.child(div().text_size(12).text_color(t.blocked).child(this.error)))
       .child(h_flex().gap(8).items_center()
         .when(!once,el=>el.child(button("model-defaults","기본값 선택",(_e,cx)=>{

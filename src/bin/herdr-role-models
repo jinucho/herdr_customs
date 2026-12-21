@@ -2,7 +2,6 @@
 """Read and update model IDs in the existing Herdr role templates."""
 import argparse
 import datetime
-import fcntl
 import hashlib
 import json
 import os
@@ -18,6 +17,20 @@ from herdr_local import CLAUDE, CODEX, CONFIG, FRESH
 
 ROLES = {'main': '메인', 'code': '구현', 'planner': '플래닝', 'architect': '아키텍처', 'reviewer': '리뷰'}
 ROOT = CONFIG / 'herdr-core'
+
+
+def lock_settings(lock):
+    if os.name == "nt":
+        import msvcrt
+        lock.seek(0)
+        msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(lock, fcntl.LOCK_EX)
+
+
+def provider_name(path):
+    return Path(path).name.lower().removesuffix(".exe")
 
 
 def family(model):
@@ -69,7 +82,7 @@ def snapshot(texts):
         _, _, _, argv, index = parse(text)
         model, effort, _ = reasoning.unpack(argv, argv[index])
         rows.append({'id': role, 'label': ROLES[role], 'model': model, 'effort': effort, 'display': display(model),
-                     'provider': {'claude':'Claude Code','codex':'Codex','agy':'agy'}[Path(argv[0]).name]})
+                     'provider': {'claude':'Claude Code','codex':'Codex','agy':'agy'}[provider_name(argv[0])]})
     return {'revision': revision(texts), 'roles': rows, 'claudeEfforts': reasoning.claude_levels()}
 
 
@@ -102,20 +115,11 @@ def rewritten(role, text, model, effort=None, catalog=None):
             raise ValueError(f'{display(base)}에서 지원하는 추론 레벨을 다시 조회하세요.')
     argv = clean
     index = argv.index('--model' if '--model' in argv else '-m') + 1
-    if Path(argv[0]).name == provider:
+    if provider_name(argv[0]) == provider:
         argv[index] = model  # Preserve all existing options for the same CLI.
-    elif provider == 'agy':
-        argv = [herdr_agy.executable(), '--model', model]
-        if role in ('planner', 'architect', 'reviewer'):
-            argv += ['--mode', 'plan']
-    elif provider == 'claude':
-        argv = [CLAUDE, '--model', model, '--name', f'herdr-{role}']
-        if role in ('planner', 'architect', 'reviewer'):
-            argv += ['--permission-mode', 'plan']
     else:
-        argv = [CODEX, *FRESH, '--model', model, '--sandbox',
-                'read-only' if role in ('planner', 'architect', 'reviewer') else 'workspace-write',
-                '--ask-for-approval', 'on-request']
+        cli = herdr_agy.executable() if provider == 'agy' else CLAUDE if provider == 'claude' else CODEX
+        argv = reasoning.role_command(role, provider, cli, model, FRESH)
     argv.extend(reasoning.flags(provider, effort))
     if not os.access(argv[0], os.X_OK):
         raise ValueError(f'{provider} 실행 파일을 찾을 수 없습니다.')
@@ -137,8 +141,8 @@ def save(payload):
                                 or not all(isinstance(value, str) for value in efforts.values())):
         raise ValueError('다섯 역할의 추론 레벨을 모두 지정하세요.')
     ROOT.mkdir(parents=True, exist_ok=True)
-    with (ROOT / '.role-models.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with (ROOT / '.role-models.lock').open('a+b') as lock:
+        lock_settings(lock)
         before = read_templates()
         if payload.get('revision') != revision(before):
             raise ValueError('설정이 다른 곳에서 변경되었습니다. 닫고 다시 열어주세요.')
@@ -158,7 +162,7 @@ def save(payload):
             for role in changed:
                 dest = ROOT / 'templates' / f'{role}.md'
                 temp = dest.with_suffix('.md.models-tmp')
-                temp.write_text(after[role], encoding='utf-8')
+                temp.write_text(after[role], encoding='utf-8', newline='\n')
                 os.replace(temp, dest)
                 committed.append(role)
         except Exception:

@@ -2,9 +2,9 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm"), fs = require("node:fs"), path = require("node:path");
 
-function fixture() {
+function fixture(distro="Ubuntu") {
   const files = name => fs.readFileSync(path.join(__dirname,"../src/mods/windows",name),"utf8")
-    .replace(/^import .*$/gm,"").replace(/^export (default )?/gm,"");
+    .replaceAll("@DISTRO@",distro).replace(/^import .*$/gm,"").replace(/^export (default )?/gm,"");
   const actions=[], rows=new Map(), queries=[], cache={};
   const spaces=[{id:"wsl/s1",machine:"wsl"},{id:"s2",machine:null,active:true},{id:"wsl/s3",machine:"wsl"}];
   let keydown,focus;
@@ -77,4 +77,17 @@ test("an empty workspace keeps the Ubuntu default",()=>{
   f.render();
   f.click("terminal");
   assert.deepEqual(f.actions.pop(),["space.new",{machine:"wsl",folder:"@WSL_HOME@",name:"Ubuntu WSL",tab:"Ubuntu"}]);
+});
+
+test("an empty Windows-only workspace opens PowerShell without a WSL machine",()=>{
+  const f=fixture("");
+  f.select(null);
+  f.render();
+  f.click("terminal");
+  const [action,target]=f.actions.pop();
+  assert.equal(action,"space.new");
+  assert.equal(target.machine,"");
+  assert.equal(target.folder,"@WIN_HOME@");
+  assert.equal(target.argv[0],"@POWERSHELL@");
+  assert.ok(f.queries.every(q=>q.on===null));
 });

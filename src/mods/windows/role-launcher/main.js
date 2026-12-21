@@ -6,6 +6,7 @@ import { spaces, focused, terminals, machines, exec, nextCommand, notify, openOv
 const APP = "@APP@";
 const LAUNCHER = "@BIN@/herdr-role-session";
 const MODEL_TOOL = "@BIN@/herdr-role-models";
+const HOSTS = "@DISTRO@" ? ["Windows","WSL"] : ["Windows"];
 const HC = "@BIN@/hc";
 const WIN_HC = "@HC@";
 const WIN_NODE = "@NODE@";
@@ -25,6 +26,7 @@ function selectedSpace(f) {
 function currentTarget() {
   const f = focused();
   const space = selectedSpace(f);
+  if (!"@DISTRO@" && (!space || space.machine != null)) return {error:"Windows 작업 공간을 선택하세요."};
   if (!space || (space.machine != null && space.machine !== "wsl")) return {error:"Windows 또는 WSL 작업 공간을 선택하세요."};
   const windows = space.machine == null;
   if (!windows && machines().find(m => m.name === "wsl")?.layout !== "ready") return { error: "WSL 연결을 기다리는 중입니다." };
@@ -44,6 +46,7 @@ export default class RoleLauncher extends View {
     this.quota = {};
     this.readingQuota = new Set();
     if (!checking()) {
+      setShared("herdr.turn-tps.hosts", HOSTS);
       watchUpdates(cx);
       this.refreshQuota(cx);
       this.refreshTps(cx);
@@ -52,7 +55,9 @@ export default class RoleLauncher extends View {
     }
     cx.spawn(async cx => {
       try {
-        const r = await exec(MODEL_TOOL, ["list"], {on:"wsl",timeout:10000});
+        const r = "@DISTRO@"
+          ? await exec(MODEL_TOOL, ["list"], {on:"wsl",timeout:10000})
+          : await exec("@PYTHON@", ["-B","-X","utf8","@APP_HOME@\\herdr-role-models","list"], {timeout:10000});
         if(r.code === 0) setShared("role-launcher.models", JSON.parse(r.stdout));
       } catch (_) { /* Settings provides a retry if WSL is not connected yet. */ }
       cx.notify();
@@ -110,7 +115,7 @@ export default class RoleLauncher extends View {
     this.readingTps = true;
     cx.spawn(async cx => {
       try {
-        await Promise.all(["Windows","WSL"].map(async host => {
+        await Promise.all(HOSTS.map(async host => {
           const key = "herdr.turn-tps." + host;
           try {
             const result = host === "Windows"
@@ -128,13 +133,13 @@ export default class RoleLauncher extends View {
   }
 
   refreshQuota(cx) {
-    for (const host of ["Windows", "WSL"]) {
+    for (const host of HOSTS) {
       if (this.readingQuota.has(host)) continue;
       this.readingQuota.add(host);
       cx.spawn(async cx => {
         try {
           const r = host === "Windows"
-            ? await exec("@PYTHON@", ["-B", "@APP_HOME@\\herdr-quota.py", "--claude-only", "@CLAUDE@"], {timeout:19000})
+            ? await exec("@PYTHON@", ["-B","-X","utf8","@APP_HOME@\\herdr-quota.py", ...("@DISTRO@" ? ["--claude-only","@CLAUDE@"] : [])], {timeout:19000})
             : await exec("@BIN@/herdr-quota", [], {on:"wsl",timeout:13000});
           this.quota[host] = r.code === 0 ? JSON.parse(r.stdout) : {};
         } catch (_) {
@@ -149,7 +154,7 @@ export default class RoleLauncher extends View {
 
   quotaInfo(name) {
     const space = selectedSpace(focused());
-    const host = name === "Claude" && space && space.machine == null ? "Windows" : "WSL";
+    const host = !"@DISTRO@" || (name === "Claude" && space && space.machine == null) ? "Windows" : "WSL";
     return quotaInfo(name,host,this.quota[host],Date.now()/1000);
   }
 

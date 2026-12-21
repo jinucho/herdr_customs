@@ -11,6 +11,11 @@ import time
 
 
 def executable():
+    if os.name == "nt":
+        for directory in [Path.home()/".local/bin", *map(Path, os.get_exec_path())]:
+            if directory.is_absolute() and (directory/"agy.exe").is_file():
+                return str(directory/"agy.exe")
+        raise FileNotFoundError("Windows용 agy 실행 파일을 찾을 수 없습니다.")
     for name in [shutil.which("agy"), Path.home()/".local/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]:
         if name and os.access(name, os.X_OK):
             return str(name)
@@ -18,7 +23,7 @@ def executable():
 
 
 def models():
-    out = subprocess.check_output([executable(), "models"], text=True, cwd=Path.home(), timeout=16)
+    out = subprocess.check_output([executable(), "models"], encoding="utf8", cwd=Path.home(), timeout=16)
     rows = {}
     for line in out.splitlines():
         slug, sep, label = line.partition("\t")
@@ -31,7 +36,7 @@ def models():
 
 def quota():
     out = subprocess.check_output([executable(), "-p", "/usage", "--output-format", "json", "--print-timeout", "8s"],
-                                  text=True, cwd=tempfile.gettempdir(), timeout=10, stderr=subprocess.DEVNULL)
+                                  encoding="utf8", cwd=tempfile.gettempdir(), timeout=10, stderr=subprocess.DEVNULL)
     result = json.loads(out)
     if result.get("command", {}).get("name") != "usage":
         raise ValueError("agy 한도 정보를 확인할 수 없습니다.")

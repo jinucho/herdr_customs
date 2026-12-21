@@ -71,7 +71,8 @@ export function updatesDialog(view,t) {
   const prepare=(action,target)=>cx=>{view.confirmUpdate={action,target};cx.notify();};
   const close=()=>closeOverlay(props().overlay);
   const next=s?.latest.version;
-  const platform=s?.distro?"Windows  ·  WSL "+s.distro+" "+(s.backend || "확인 필요"):"macOS";
+  const desktop=s?.platform==="windows" || view.platform==="windows" || s?.distro ? "Windows" : "macOS";
+  const platform=s?.distro?"Windows  ·  WSL "+s.distro+" "+(s.backend || "확인 필요"):desktop;
   const details=s?.details || [];
   const files=new Set(details.map(row=>(row.wsl?"WSL ":"")+row.file));
   const issues=[...(s?.conflicts || []),...(s?.issues || []).filter(msg=>!files.has(msg))];
@@ -103,7 +104,7 @@ export function updatesDialog(view,t) {
           button("compare",expanded?"비교 닫기":"원본과 비교",cx=>refreshUpdate(view,cx,expanded?"status":"compare"))))
         .when(Boolean(s.current.commit),el=>el.child(button("repair","현재 버전 복구",prepare("repair",s.current)))));
       for (const row of details) {
-        const host=row.wsl?"WSL":s.distro?"Windows":"macOS";
+        const host=row.wsl?"WSL":desktop;
         status.child(h_flex().items_center().gap(8).flex_none()
           .child(div().text_color(t.muted).child(host))
           .child(div().flex_1().truncate().tooltip(row.path).child(row.file))
@@ -249,7 +250,7 @@ export function harnessDialog(view,t) {
   return v_flex().size_full().p(20).gap(14).bg(t.popover).text_color(t.foreground).text_size(12.5)
     .child(settingsTabs(view,t))
     .child(h_flex().gap(7).items_center()
-      .when(!view.distro,el=>el.child(div().font_semibold().child("macOS")))
+      .when(!view.distro,el=>el.child(div().font_semibold().child(view.platform==="windows"?"Windows":"macOS")))
       .when(Boolean(view.distro),el=>el.child(switchHost("desktop","Windows")).child(switchHost("wsl","WSL · "+view.distro)))
       .child(div().flex_1()).child(action("scan","다시 확인",cx=>refreshHarnesses(view,cx))))
     .child(list)

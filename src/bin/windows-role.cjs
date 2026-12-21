@@ -1,4 +1,4 @@
-// Windows adapter for the role templates shared with Ubuntu.
+// Windows adapter for local templates or templates shared with Ubuntu.
 const fs = require("node:fs");
 const path = require("node:path");
 const {randomUUID} = require("node:crypto");
@@ -12,7 +12,7 @@ function findAgy() {
   const home=require("node:os").homedir();
   const cli=[path.join(home,".local","bin"),...(process.env.PATH||"").split(path.delimiter).filter(p=>path.isAbsolute(p))]
     .map(p=>path.join(p,"agy.exe")).find(p=>fs.existsSync(p));
-  if(!cli) throw Error("Windows용 agy가 설치되지 않았습니다. 이 PC에서는 WSL 공간에서 agy 역할을 여세요.");
+  if(!cli) throw Error("Windows용 agy 실행 파일을 찾을 수 없습니다.");
   return cli;
 }
 
@@ -48,8 +48,11 @@ function prepare(role, task, resume = null, selection = null, conversation = nul
   let header = raw.slice(0,split);
   if (selection) {
     if (role!=="main" || task || resume) throw Error("임시 모델은 새 메인에서 선택하세요.");
-    const command=execFileSync("wsl.exe",["-d","@DISTRO@","--exec","@BIN@/herdr-role-models",
-      "preview","--model",selection.model,"--effort",selection.effort],{encoding:"utf8",windowsHide:true,timeout:25000}).trim();
+    const [exe,...args]="@DISTRO@"
+      ? ["wsl.exe","-d","@DISTRO@","--exec","@BIN@/herdr-role-models"]
+      : ["@PYTHON@","-B","-X","utf8",path.join(__dirname,"herdr-role-models")];
+    const command=execFileSync(exe,[...args,"preview","--model",selection.model,"--effort",selection.effort],
+      {encoding:"utf8",windowsHide:true,timeout:25000}).trim();
     if (!command.startsWith("command:") || command.includes("\n")) throw Error("임시 모델 설정을 읽을 수 없습니다.");
     header=header.split("\n").map(line=>line.startsWith("command:")?command:line).join("\n");
   }

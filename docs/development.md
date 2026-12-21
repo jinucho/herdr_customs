@@ -47,10 +47,10 @@
 | 대상 | 기본 위치 |
 | --- | --- |
 | macOS·WSL 실행기 | `~/.local/bin/` |
-| 역할 템플릿 | macOS 또는 WSL의 `~/.config/herdr-core/templates/`. Windows 네이티브도 WSL의 템플릿을 읽습니다. |
+| 역할 템플릿 | 각 환경의 `~/.config/herdr-core/templates/`. WSL을 연결한 Windows는 Ubuntu의 템플릿을 공유합니다. |
 | 데스크톱 화면 | 앱 설정 폴더 아래 `mods/`와 `layouts/role-workspace.json` |
 | Windows 실행기 | 앱 설정 폴더의 `windows-role.cjs`와 공용 실행 모듈 |
-| 사용자 지침 | macOS 또는 WSL의 `~/.config/herdr-customs/instructions/` |
+| 사용자 지침 | 역할 템플릿과 같은 환경의 `~/.config/herdr-customs/instructions/` |
 | 이전 배포 본문·검토용 차이 파일·레이아웃 병합 기준 | 각 환경의 `~/.local/state/herdr-customs/` 아래 `prompts/`, `prompt-reviews/`, `layouts/` |
 | 설치 버전 및 자동 확인 | 같은 폴더의 `installed.json`에 설치 버전과 파일 목록을 기록합니다. 데스크톱에서만 `customs_update.py`와 `updates.json`으로 알림과 설치 상태를 관리합니다. |
 | 설치 원본 비교 | 각 환경의 `~/.local/state/herdr-customs/originals.zlib`에 기기 경로를 치환한 배포 파일을 보관합니다. 역할 설정 헤더와 개인 지침은 제외하고, 비교 전에 원본 해시를 확인합니다. 이 파일은 공개 저장소에 포함하지 않습니다. |
@@ -70,6 +70,8 @@ node --test tests/*.cjs
 ```
 
 실제 Codex 샌드박스까지 확인할 때는 마지막 명령을 `HERDR_TEST_SANDBOX=1 node --test tests/*.cjs`로 실행합니다. 기본 실행은 이 검사 하나를 건너뜁니다.
+
+Windows 단독 설치는 PowerShell에서 `py -3 -B tests/test_windows_only.py`로 검증합니다. 임시 사용자 폴더에 실제 Windows 실행기와 화면을 설치하고 모델 저장, 임시 모델 선택, 대화 재개 명령과 재설치 미리보기를 확인합니다.
 
 | 변경 영역 | 우선 확인할 테스트 |
 | --- | --- |

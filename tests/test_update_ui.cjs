@@ -3,13 +3,13 @@ const assert=require("node:assert/strict");
 const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 
-function setup(platform) {
+function setup(platform,standalone=false) {
   const events=[],buttons=new Map(),store=new Map(),notifications=[],timers=[];
   const state={
     current:{version:"v1.9.0",commit:"a".repeat(40)},latest:{version:"v1.10.0",commit:"b".repeat(40)},
     previous:{version:"v1.8.0",commit:"c".repeat(40)},newer:true,badge:true,alerts:true,auto:true,
     history:[{version:"v1.10.0",notes:["new release"]}],versions:{},issues:[],conflicts:[],
-    distro:platform==="windows"?"Ubuntu-24.04":null, backend:"v1.9.0"
+    platform,distro:platform==="windows" && !standalone?"Ubuntu-24.04":null, backend:"v1.9.0"
   };
   const cx={notify(){},focus_handle:()=>({}),spawn:f=>f(cx),
     timer:{every:(delay,fn)=>timers.push({delay,fn}),after:(delay,fn)=>timers.push({delay,fn})}};
@@ -25,13 +25,16 @@ function setup(platform) {
   }
   let overlay,command;
   const api={View:class{},Button:{new:element},div:element,h_flex:element,v_flex:element,
-    spaces:()=>[{id:"s1",active:true,machine:"wsl"}],focused:()=>({space:"s1"}),
+    spaces:()=>[{id:"s1",active:true,machine:standalone?null:"wsl"}],focused:()=>({space:"s1"}),
+    quotaInfo:(name,host)=>host,
     theme:()=>({}),checking:()=>false,shared:key=>store.get(key),setShared:(key,val)=>store.set(key,val),
     notify:data=>notifications.push(data),openOverlay:o=>{overlay=o;},props:()=>overlay?.props,
     localStorage:{getItem:()=>null},nextCommand:()=>new Promise(resolve=>{command=resolve;}),
     exec:async(exe,args,opts)=>{
       if(args[0]==="list") return {code:1};
       events.push({exe,args,opts});
+      if(standalone && args[3]?.endsWith("herdr-role-models"))
+        return {code:0,stdout:JSON.stringify(args[4]==="agy-models"?[]:{roles:[]})};
       if(args[3]==="harnesses") {
         if(args[5]!=="check") return {code:0,stdout:JSON.stringify({message:args[5]+" 완료",failed:false})};
         const id=args[6];
@@ -44,13 +47,14 @@ function setup(platform) {
     }};
   function load(file,exports) {
     const source=fs.readFileSync(path.join(__dirname,"../src/mods",file),"utf8")
+      .replaceAll("@DISTRO@",state.distro || "")
       .replace(/^import .*$/gm,"").replace("export default class","const Mod=class").replace(/^export /gm,"");
     return vm.runInNewContext(source+"\n;({"+exports+"})",{...api});
   }
   Object.assign(api,load("common/update-client.js","watchUpdates,updateBadge,requestUpdate"));
   Object.assign(api,load("shared/role-model-settings/updates.js","refreshUpdate,settingsTabs,updatesDialog,refreshHarnesses,harnessDialog"));
   const launcher=new (load(platform+"/role-launcher/main.js","Mod").Mod)();
-  launcher.refreshTps=launcher.refreshQuota=()=>{};
+  if(!standalone)launcher.refreshTps=launcher.refreshQuota=()=>{};
   const settings=new (load(platform+"/role-model-settings/main.js","Mod").Mod)();
   const click=id=>{
     buttons.clear();settings.render();
@@ -58,8 +62,26 @@ function setup(platform) {
     assert.ok(b,id);
     if (!b.disabled) b.on_click({},cx);
   };
-  return {cx,launcher,settings,events,timers,notifications,buttons,click,send:name=>command(name),state};
+  return {cx,launcher,settings,events,timers,notifications,buttons,click,send:name=>command(name),state,store};
 }
+
+test("Windows alone runs model, quota, TPS and harness requests locally",async()=>{
+  const {launcher,settings,events,cx,send,store}=setup("windows",true);
+  launcher.init({},cx);
+  send("models");
+  await tick();
+  settings.init({},cx);
+  await tick();
+  send("harnesses");
+  await tick();
+  assert.ok(events.every(e=>e.opts.on===undefined));
+  assert.ok(events.some(e=>e.args[3]?.endsWith("herdr-codex-catalog")));
+  assert.ok(events.some(e=>e.args.includes("agy-models")));
+  assert.ok(events.some(e=>e.args[3]?.endsWith("herdr-quota.py") && !e.args.includes("--claude-only")));
+  assert.deepEqual(Array.from(store.get("herdr.turn-tps.hosts")),["Windows"]);
+  assert.equal(events.filter(e=>e.args[3]==="harnesses" && e.args[4]==="desktop").length,3);
+  for(const name of ["Claude","Codex","agy"])assert.equal(launcher.quotaInfo(name),"Windows");
+});
 
 for (const platform of ["macos","windows"]) {
   test(platform+" keeps one button per CLI and scopes each action to one selected host",async()=>{

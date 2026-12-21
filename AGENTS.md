@@ -17,7 +17,7 @@
 
 ## 배포
 
-1. 커밋한 저장소 루트에서 [macOS](docs/install.md#macos) 또는 [Windows PowerShell](docs/install.md#windows와-wsl) 절차로 미리보기 후 적용한다. Windows는 Ubuntu 백엔드도 함께 설치한다. 기존 모델·추론 설정과 진행 중인 세션을 보존한다.
+1. 커밋한 저장소 루트에서 [macOS](docs/install.md#macos), [Windows 단독](docs/install.md#windows-단독) 또는 [Windows와 WSL](docs/install.md#windows와-wsl) 절차로 미리보기 후 적용한다. 기존 설치 방식을 유지하고 WSL 연동 기기에서는 Ubuntu 백엔드도 함께 설치한다. 기존 모델·추론 설정과 진행 중인 세션을 보존한다.
 2. 실제 사용 경로에서 변경을 확인하고 미리보기를 반복해 변경 예정 0개를 확인한다. 실패하면 원인을 해결하고 다시 검증한다.
 3. 새 태그는 `vMAJOR.MINOR.PATCH` 형식을 쓴다. 호환성이 깨지면 major, 호환되는 기능 추가는 minor, 버그 수정과 문서 변경은 patch를 올린다. 기존 태그는 옮기지 않는다.
 4. 검증한 `main`에서 아래 `vX.Y.Z`를 실제 버전으로 바꿔 실행한다. 원격 브랜치와 태그가 모두 검증한 커밋을 가리키는지 확인한다.

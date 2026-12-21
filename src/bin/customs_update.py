@@ -72,10 +72,12 @@ def add_release(files, source, platform, tools, app=None, distro=None, commit=No
         files[root / "harness_update.py"] = ((source / "src/bin/harness_update.py").read_bytes(), 0o600)
         info.update(app=str(app), distro=distro, tools=dict(tools, git=shutil.which("git") or "git"),
                     config=os.getenv("XDG_CONFIG_HOME", ""))
-        if old.get("commit") and version(old["version"]) < version(info["version"]):
-            info["previous"] = identity(old)
-        elif old.get("previous") and old["version"] == info["version"]:
-            info["previous"] = old["previous"]
+        # Rollback reinstalls code, not a different host's role settings.
+        if old.get("distro") == distro:
+            if old.get("commit") and version(old["version"]) < version(info["version"]):
+                info["previous"] = identity(old)
+            elif old.get("previous") and old["version"] == info["version"]:
+                info["previous"] = old["previous"]
     # Only executable code and shipped mod files are read-only. Model headers,
     # personal notes, layout, generated data and updater state remain editable.
     protected = []
@@ -417,6 +419,8 @@ def apply_release(info, target):
         command = [sys.executable, "-B", str(Path(tmp) / "install.py")]
         if info.get("distro"):
             command.extend(["--wsl-distro", info["distro"]])
+        elif info["platform"] == "windows":
+            command.append("--windows-only")
         def install(flags):
             result = subprocess.run(command + flags, cwd=tmp, env=environment(info), stdin=subprocess.DEVNULL,
                                     capture_output=True, encoding="utf8", errors="replace")

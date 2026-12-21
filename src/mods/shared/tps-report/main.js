@@ -151,7 +151,7 @@ export default class TpsReport extends View {
 
   render() {
     const t = theme();
-    const hosts = appWindow()?.platform === "macos" ? ["Mac"] : ["Windows", "WSL"];
+    const hosts = appWindow()?.platform === "macos" ? ["Mac"] : (shared("herdr.turn-tps.hosts") || ["Windows", "WSL"]);
     const states = hosts.map(host => ({ host, ...(shared("herdr.turn-tps." + host) || {}) }));
     const models=[...new Set(states.flatMap(s=>s.totals || []).filter(r=>r.provider===this.provider && r.model)
       .map(r=>r.model))].sort();

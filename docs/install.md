@@ -1,6 +1,6 @@
 # 설치와 업데이트
 
-[처음으로](../README.md) · [버전 선택](#버전-선택) · [macOS](#macos) · [Windows와 WSL](#windows와-wsl) · [문제 해결](#문제-해결)
+[처음으로](../README.md) · [버전 선택](#버전-선택) · [macOS](#macos) · [Windows 단독](#windows-단독) · [Windows와 WSL](#windows와-wsl) · [문제 해결](#문제-해결)
 
 ## Herdr에서 업데이트
 
@@ -34,16 +34,16 @@
 | --- | --- |
 | macOS | Git, Python 3.11 이상, Node.js, Herdr 데스크톱과 코어(`hc`), Claude Code, Codex |
 | Windows 네이티브 | Git, Python 3.11 이상과 `py`, Node.js, Herdr 데스크톱과 코어, Claude Code, Codex |
-| WSL Ubuntu | Git, Python 3.11 이상, Node.js, `hc`, Claude Code, Codex의 Linux 실행 파일 |
+| WSL Ubuntu 연결 시에만 | Git, Python 3.11 이상, Node.js, `hc`, Claude Code, Codex의 Linux 실행 파일 |
 
 - 설치할 기기에서 Herdr 데스크톱을 한 번 열어 기본 설정을 생성하세요. agy를 사용할 환경에는 agy CLI도 설치하세요.
-- Node.js는 `node:sqlite`를 지원해야 합니다. 아래 명령이 오류 없이 끝나는지 확인하세요. Windows에서는 PowerShell과 Ubuntu에서 각각 확인합니다.
+- Node.js는 `node:sqlite`를 지원해야 합니다. 아래 명령을 사용할 환경에서 각각 실행하세요. Windows 단독 설치는 PowerShell에서만 확인합니다.
 
   ```sh
   node -e "new (require('node:sqlite').DatabaseSync)(':memory:').close()"
   ```
 
-- Windows에서는 Herdr의 WSL 머신 이름이 `wsl`이어야 합니다. 설치기가 사용하는 기본 배포판 이름은 `Ubuntu`입니다. 두 이름은 서로 다른 설정입니다.
+- WSL을 연결할 때만 Herdr의 WSL 머신 이름을 `wsl`로 지정합니다. 설치기에 입력하는 배포판 이름은 보통 `Ubuntu`입니다.
 - 읽기 전용 역할과 수식 패널에 필요한 추가 도구는 [역할별 권한](usage.md#역할별-권한)과 [수식 보기](usage.md#수식-보기)에서 확인하세요.
 
 ## 버전 선택
@@ -60,7 +60,7 @@ cd herdr_customs
 ```sh
 git status --short
 git fetch origin --tags
-git switch --detach v1.15.1
+git switch --detach v1.16.0
 ```
 
 <details>
@@ -84,17 +84,31 @@ python3 install.py --dry-run
 
 설치기는 사용한 Python의 절대 경로를 실행기에 기록합니다. 업데이트할 때 이전과 같은 Python을 쓰면 불필요한 경로 변경을 줄일 수 있습니다. 예를 들어 uv의 Python 3.13으로 설치했다면 위 세 줄의 `python3`을 `uv run --python 3.13 python`으로 바꿉니다.
 
-### Windows와 WSL
+### Windows 단독
 
-Windows PowerShell에서 실행하세요. 설치기가 WSL 백엔드를 먼저 처리한 다음 Windows 데스크톱과 네이티브 실행기를 처리합니다. 두 환경의 미리보기 결과를 각각 확인하세요.
+WSL 없이 사용할 때는 저장소 폴더에서 PowerShell로 실행하세요. Herdr와 각 CLI는 Windows 설치본을 사용합니다.
 
 ```powershell
-py -3 install.py --dry-run
-py -3 install.py
-py -3 install.py --dry-run
+py -3 install.py --windows-only --dry-run
+py -3 install.py --windows-only
+py -3 install.py --windows-only --dry-run
 ```
 
-배포판 이름은 `wsl.exe --list --quiet`로 확인합니다. 이름이 `Ubuntu-24.04`라면 위 세 명령 끝에 모두 `--wsl-distro Ubuntu-24.04`를 붙이세요.
+옵션을 생략하면 첫 설치에서 현재 사용자에게 `Ubuntu`라는 이름으로 등록된 배포판이 있을 때만 WSL도 구성합니다. 이후에는 기존 설치 방식을 유지합니다. WSL을 추가로 설치해도 Herdr가 자동으로 설정을 옮기지 않습니다.
+
+### Windows와 WSL
+
+처음부터 함께 설치하거나 Windows 단독 사용 중에 WSL을 추가할 때 같은 절차를 씁니다. Herdr를 삭제할 필요는 없습니다. Ubuntu에 [필요한 도구](#설치-전-확인)를 준비하고 Herdr에 `wsl` 머신을 연결하세요. 현재 설치 버전과 같거나 더 최신인 저장소에서 PowerShell로 아래 명령을 실행하세요. 설치기는 두 환경에서 변경이 필요한 파일만 갱신합니다.
+
+```powershell
+py -3 install.py --wsl-distro Ubuntu --dry-run
+py -3 install.py --wsl-distro Ubuntu
+py -3 install.py --wsl-distro Ubuntu --dry-run
+```
+
+배포판 이름은 `wsl.exe --list --quiet`로 확인합니다. 이름이 `Ubuntu-24.04`라면 위 명령의 `Ubuntu`를 모두 `Ubuntu-24.04`로 바꾸세요.
+
+Windows 단독에서 전환할 때 Ubuntu에 없는 역할은 Windows의 모델·추론 설정으로 만들고, 없는 개인 지침 파일도 복사합니다. 기존 Ubuntu 설정이 있으면 해당 설정을 우선합니다. 이후 두 환경은 Ubuntu의 역할 설정과 지침을 공유합니다. Windows 원본은 남으며 로그인 정보, 대화 기록, 위임 기록은 복사하지 않습니다. Windows 단독으로 돌아가면 이전 Windows 설정을 다시 사용합니다.
 
 ## 설치 확인
 
