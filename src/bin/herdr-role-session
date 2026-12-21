@@ -127,6 +127,10 @@ def build_command(role, task=None, resume=None, model=None, effort=None, convers
 
 
 def main():
+    if sys.argv[1:] == ["--claude-login"]:
+        if not sys.stdin.isatty():
+            sys.exit("Claude 로그인은 터미널에서 실행하세요.")
+        os.execv(CLAUDE, [CLAUDE, "auth", "login"])
     parser = argparse.ArgumentParser()
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--task', help='Initial task from a parent session; omitted for a blank conversation')

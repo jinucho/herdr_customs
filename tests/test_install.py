@@ -186,6 +186,10 @@ class InstallTest(unittest.TestCase):
                    "PATH":str(tools)+os.pathsep+os.environ["PATH"]}
             with patch.dict(os.environ,env),contextlib.redirect_stdout(io.StringIO()):
                 install.install(ROOT,False,backend=True)
+                blocked=install.subprocess.run([tools/"herdr-role-session","--claude-login"],
+                    stdin=install.subprocess.DEVNULL,capture_output=True,text=True,timeout=10)
+                self.assertNotEqual(blocked.returncode,0)
+                self.assertIn("터미널",blocked.stderr)
                 self.assertFalse((home/"app/mods").exists())
                 self.assertTrue((tools/"herdr-context.cjs").is_file())
                 self.assertTrue((tools/"herdr-lifecycle.cjs").is_file())
@@ -285,7 +289,7 @@ else: sys.exit(3)
             self.assertEqual(log.read_text().splitlines()[-2:],["login --status","usage --json"])
 
     def test_standalone_claude_quota(self):
-        # Windows installs just this script, without the WSL configuration modules.
+        # The compatibility entry point also works without configuration modules.
         with tempfile.TemporaryDirectory() as tmp:
             collector = Path(tmp)/"herdr-quota.py"
             shutil.copyfile(ROOT/"src/bin/herdr-quota", collector)
@@ -306,6 +310,38 @@ else: sys.exit(3)
             self.assertEqual(list(result), ["Claude"])
             self.assertEqual([(w["label"], w["left"]) for w in result["Claude"]["windows"]],
                              [("5시간", 73), ("주간", 73)])
+
+    def test_claude_distinguishes_expiry_from_empty_or_partial_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = Path(tmp)/"claude"
+            cli.write_text("""#!/usr/bin/env python3
+import os,sys,json,time
+case=os.environ["CASE"]
+if sys.argv[1:]==["auth","status","--text"]:
+    print("private-account-marker")
+    if case=="expired": print("Login: Expired — log in again",file=sys.stderr)
+    if case in ("expired","signed_out"): print("Not logged in. Run claude auth login to authenticate.")
+    if case=="error": print("Network failure")
+    sys.exit(0 if case=="empty" else 1)
+assert sys.argv[1]=="-p"
+request=json.loads(sys.stdin.readline())
+limits={}
+if case=="partial":
+    limits={"five_hour":{"utilization":3,"resets_at":"invalid"},
+            "seven_day":{"utilization":8,"resets_at":time.time()+3600}}
+print(json.dumps({"type":"control_response","response":{"request_id":request["request_id"],"subtype":"success",
+    "response":{"rate_limits":limits,"rate_limits_available":bool(limits)}}}))
+""")
+            cli.chmod(0o755)
+            def check(case):
+                output=install.subprocess.check_output([sys.executable,"-I",ROOT/"src/bin/herdr-quota","--claude-only",cli],
+                    env=dict(os.environ,CASE=case),timeout=10)
+                self.assertNotIn(b"private-account-marker",output)
+                return json.loads(output)["Claude"]
+            for case,status in (("expired","login_expired"),("signed_out","login_required"),
+                                ("empty","no_limits"),("error","unavailable")):
+                self.assertEqual(check(case),{"status":status})
+            self.assertEqual([w["left"] for w in check("partial")["windows"]],[92])
 
     def test_install_update_and_rollback(self):
         with tempfile.TemporaryDirectory(prefix="Herdr install ") as tmp:

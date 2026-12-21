@@ -17,13 +17,15 @@ function fixture() {
     return el;
   }
   const ui={Button:{new:element},Popover:{new:element},div:element,h_flex:element,v_flex:element,
-    svg:()=>element(),theme:()=>({}),settings:()=>({zoom:1}),openOverlay:r=>events.push(r.mod)};
+    svg:()=>element(),theme:()=>({}),settings:()=>({zoom:1}),openOverlay:r=>events.push(r.mod),
+    exec:async(app,args)=>{events.push(JSON.parse(args[2]));return {code:0,stdout:'{"terminal":"t2"}'};},
+    notify:()=>events.push("notice")};
   function load(file,exports) {
     const code=fs.readFileSync(path.join(__dirname,"../src/mods/shared",file),"utf8")
       .replace(/^import .*$/gm,"").replace(/^export /gm,"");
     return vm.runInNewContext(code+"\n({"+exports+"})",ui);
   }
-  const toolbar=load("role-launcher/toolbar.js","renderToolbar,density,quotaInfo,refreshHostQuota");
+  const toolbar=load("role-launcher/toolbar.js","renderToolbar,density,quotaInfo,refreshHostQuota,openClaudeLogin");
   const {takeoverDialog}=load("role-model-settings/takeover.js","takeoverDialog");
   const view={modelInfo:()=>({model:"test",display:"Test"}),quotaInfo:n=>toolbar.quotaInfo(n,"WSL",{},10),
     launch:(role,cx,resume)=>events.push(resume || role.id),openPicker:id=>events.push(id),
@@ -75,6 +77,33 @@ test("slow agy sign-in cannot mask Codex or open another background request",asy
   assert.equal(info("agy").summary,"로그인 필요");
   assert.match(info("agy").hint,/agy login/);
   assert.equal(info("Codex").summary,"주간 54%");
+});
+
+test("Claude sign-in opens only on click and stays in the displayed environment",async()=>{
+  for(const host of ["Windows","WSL","Mac"]) {
+    const {toolbar,view,roles,events,buttons,click}=fixture();
+    const target={space:{id:"s1",machine:host==="WSL"?"wsl":null},windows:host==="Windows"};
+    const cx={spawn:fn=>fn(cx),notify(){}};
+    const data={Claude:{status:"login_expired"}};
+    view.quotaInfo=name=>toolbar.quotaInfo(name,host,data,10);
+    view.loginClaude=label=>toolbar.openClaudeLogin(view,cx,label,target,"app","launcher","claude.exe");
+    toolbar.renderToolbar(view,roles,target);
+    assert.equal(view.quotaInfo("Claude").summary,"로그인 만료");
+    assert.equal(events.length,0);
+    click("quota-claude-login");
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(events.pop(),{name:"Claude 로그인",space:"s1",
+      argv:target.windows?["claude.exe","auth","login"]:["launcher","--claude-login"]});
+    view.loginClaude(host==="Mac"?"Windows":"Mac");
+    assert.deepEqual(events,["notice"]);
+    data.Claude={status:"no_limits"};
+    buttons.clear();
+    toolbar.renderToolbar(view,roles,target);
+    assert.equal(view.quotaInfo("Claude").summary,"한도 정보 없음");
+    assert.ok(!buttons.has("quota-claude-login"));
+    data.Claude={windows:[{left:90,label:"주간",reset:300}]};
+    assert.equal(view.quotaInfo("Claude").summary,"주간 90%");
+  }
 });
 
 test("expired quotas are hidden and old observations marked",()=>{

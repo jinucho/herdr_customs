@@ -1,7 +1,7 @@
 // Shared desktop controls. Launch commands and account selection stay on the host.
 import { div, svg } from "gpui-kit";
 import { Button, Popover, h_flex, v_flex } from "gpui-base";
-import { theme, settings, openOverlay } from "herdr";
+import { theme, settings, openOverlay, exec, notify } from "herdr";
 
 const glyphs = {main:"plus", code:"terminal", planner:"square-pen", architect:"layers", reviewer:"circle-check"};
 const icon = (name, size, color) => svg("mods/workspace-chrome/"+name+".svg").size(size).flex_none().text_color(color);
@@ -34,6 +34,13 @@ export function refreshHostQuota(view,cx,host,read) {
 
 export function quotaInfo(name, host, quota, now) {
   const record=quota?.[name];
+  if(name==="Claude" && ["login_expired","login_required"].includes(record?.status)) {
+    const expired=record.status==="login_expired";
+    return {name,host,windows:[],summary:expired?"로그인 만료":"로그인 필요",
+      login:expired?"다시 로그인":"로그인"};
+  }
+  if(name==="Claude" && record?.status==="no_limits")
+    return {name,host,windows:[],summary:"한도 정보 없음",hint:"로그인됨 · Claude가 한도 수치를 보내지 않았습니다."};
   if(record?.status==="login_required" && name==="agy")
     return {name,host,windows:[],summary:"로그인 필요",hint:"터미널에서 agy login 실행 후 새로고침"};
   if(record?.status==="not_installed")return {name,host,windows:[],summary:"설치 확인 필요"};
@@ -46,6 +53,27 @@ export function quotaInfo(name, host, quota, now) {
   const summary=windows.map(w=>short(w.label)+" "+w.left+"%").join("  ·  ");
   return {name,host,windows,stale,at:record?.at,
     summary: summary ? summary+(stale?" *":"") : quota && record?.status!=="loading" ? "조회 불가" : "조회 중"};
+}
+
+// Only a user's click can request a visible login tab. Never run OAuth through exec's pipes.
+export function openClaudeLogin(view,cx,host,target,app,launcher,windowsCli) {
+  if(view.loginPending || !view.quotaInfo("Claude").login)return;
+  const active=target.windows?"Windows":target.space?.machine==="wsl"?"WSL":"Mac";
+  if(target.error || !target.space || active!==host) {
+    notify({level:"error",title:target.error || "작업 공간이 바뀌었습니다. 잔여 한도를 다시 여세요."});
+    return;
+  }
+  const argv=target.windows?[windowsCli,"auth","login"]:[launcher,"--claude-login"];
+  const tab={name:"Claude 로그인",space:target.space.id,argv};
+  view.loginPending=true;
+  cx.spawn(async cx=>{
+    try {
+      const result=await exec(app,["do","tab.new",JSON.stringify(tab)],{timeout:15000});
+      if(result.code!==0 || !JSON.parse(result.stdout).terminal)throw Error();
+    } catch {
+      notify({level:"error",title:"로그인 탭을 열지 못했습니다",body:host+" 터미널에서 claude auth login 명령을 실행하세요."});
+    } finally {view.loginPending=false;cx.notify();}
+  });
 }
 
 function stamp(seconds) {
@@ -121,7 +149,12 @@ function usageMenu(view,rows,t) {
         .child(div().font_semibold().child(row.name+" · "+row.host))
         .child(div().text_color(row.stale?t.working:t.muted).text_size(11)
           .child(row.at?stamp(row.at)+(row.stale?" 이전 기록":" 확인"):"")))
-      .when(!row.windows.length,el=>el.child(div().text_color(t.muted).child(row.hint || row.summary)))
+      .when(row.login,el=>el.child(h_flex().justify_between().items_center()
+        .child(div().text_color(t.muted).child(row.summary))
+        .child(control("quota-claude-login",t).h(26).text_size(11.5).disabled(Boolean(view.loginPending))
+          .tooltip(row.host+" 터미널에서 claude auth login 실행 · 로그인 후 새로고침")
+          .on_click(action(view,cx=>view.loginClaude(row.host,cx))).child(row.login))))
+      .when(!row.login && !row.windows.length,el=>el.child(div().text_color(t.muted).child(row.hint || row.summary)))
       .children(row.windows.map(w=>h_flex().items_center().gap(8)
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(w.label))
         .child(div().text_size(11).text_color(t.muted).child(w.reset?stamp(w.reset)+" 갱신":""))

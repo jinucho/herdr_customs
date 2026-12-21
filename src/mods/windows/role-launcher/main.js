@@ -1,6 +1,6 @@
 import { watchUpdates, updateBadge } from "./update-client.js";
 import { View } from "gpui-kit";
-import { quotaInfo, refreshHostQuota, renderToolbar } from "./toolbar.js";
+import { quotaInfo, refreshHostQuota, renderToolbar, openClaudeLogin } from "./toolbar.js";
 import { spaces, focused, terminals, machines, exec, nextCommand, notify, openOverlay, shared, setShared, checking } from "herdr";
 
 const APP = "@APP@";
@@ -137,6 +137,10 @@ export default class RoleLauncher extends View {
         ? exec("@PYTHON@", ["-B","-X","utf8","@APP_HOME@\\herdr-quota.py","--only",name], {timeout:24000})
         : exec("@BIN@/herdr-quota", ["--only",name], {on:"wsl",timeout:24000}));
     }
+  }
+
+  loginClaude(host,cx) {
+    openClaudeLogin(this,cx,host,currentTarget(),APP,LAUNCHER,"@CLAUDE@");
   }
 
   quotaInfo(name) {

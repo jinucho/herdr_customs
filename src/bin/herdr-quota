@@ -2,6 +2,8 @@
 import asyncio
 import datetime as dt
 import json
+import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -21,7 +23,41 @@ def window(label, used, reset):
     return {"label": label, "left": round(100 - used), "reset": int(reset)}
 
 
+def claude_auth_status(executable):
+    # Some CLI versions report loggedIn=false and loginExpiresAt=null for both
+    # expired accounts and first-time users. Only --text explains the expiry.
+    try:
+        result = subprocess.run([executable, "auth", "status", "--text"], cwd=tempfile.gettempdir(),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unavailable"
+    if result.returncode == 0:
+        return "no_limits"
+    if result.returncode == 1:
+        if re.search(rb"^\s*Login:\s*Expired\b", result.stdout, re.I | re.M):
+            return "login_expired"
+        if re.search(rb"^\s*Not logged in\b", result.stdout, re.I | re.M):
+            return "login_required"
+    return "unavailable"
+
+
 async def claude(executable):
+    try:
+        usage = await asyncio.wait_for(claude_usage(executable), 15)
+        if usage["windows"]:
+            return usage
+    except FileNotFoundError:
+        return {"status":"not_installed"}
+    except (EOFError, OSError, ValueError, TypeError, KeyError, asyncio.TimeoutError):
+        usage = None
+    status = await asyncio.to_thread(claude_auth_status, executable)
+    if status == "no_limits" and usage is None:
+        status = "unavailable"
+    return {"status": status}
+
+
+async def claude_usage(executable):
     proc = await asyncio.create_subprocess_exec(
         executable, "-p", "--input-format", "stream-json",
         "--output-format", "stream-json", "--verbose", "--no-session-persistence",
@@ -40,11 +76,20 @@ async def claude(executable):
             reply = message["response"]
             if reply.get("request_id") != "quota":
                 continue
+            if reply.get("subtype") == "error":
+                raise ValueError("Claude usage unavailable")
             limits = (reply.get("response") or {}).get("rate_limits") or {}
             windows = []
             for key, label in (("five_hour", "5시간"), ("seven_day", "주간")):
-                row = limits.get(key) or {}
-                windows.append(window(label, row.get("utilization"), row.get("resets_at")))
+                row = limits.get(key)
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    item = window(label, row.get("utilization"), row.get("resets_at"))
+                except (ValueError, TypeError, OverflowError):
+                    continue
+                if item:
+                    windows.append(item)
             return {"at": int(time.time()), "windows": windows}
         raise EOFError()
     finally:
@@ -90,7 +135,7 @@ async def codex(executable):
 
 async def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--claude-only":
-        print(json.dumps({"Claude": await asyncio.wait_for(claude(sys.argv[2]), 15)}))
+        print(json.dumps({"Claude": await claude(sys.argv[2])}))
         return
 
     import herdr_agy
@@ -99,7 +144,7 @@ async def main():
     async def collect(name):
         try:
             if name == "Claude":
-                return await asyncio.wait_for(claude(CLAUDE), 15)
+                return await claude(CLAUDE)
             if name == "Codex":
                 return await asyncio.wait_for(codex(CODEX), 12)
             return await asyncio.to_thread(herdr_agy.quota)
