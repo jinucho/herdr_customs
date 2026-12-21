@@ -25,24 +25,28 @@ export function refreshHostQuota(view,cx,host,read) {
     cx.spawn(async cx=>{
       try {
         const result=await read(name);
-        quota[name]=result.code===0 ? JSON.parse(result.stdout)[name] || {} : {};
+        const next=result.code===0 ? JSON.parse(result.stdout)[name] || {} : {};
+        // Some CLI versions only report "signed out" when a session expires.
+        if(next.status==="login_required" && (quota[name].windows?.some(Boolean) ||
+            quota[name].status==="login_expired" || quota[name].reauth))next.reauth=true;
+        quota[name]=next;
       } catch {quota[name]={};}
       finally {view.readingQuota.delete(key);cx.notify();}
     });
   }
 }
 
+const loginCommands={Claude:"claude auth login",Codex:"codex login",agy:"agy login"};
+
 export function quotaInfo(name, host, quota, now) {
   const record=quota?.[name];
-  if(name==="Claude" && ["login_expired","login_required"].includes(record?.status)) {
+  if(loginCommands[name] && ["login_expired","login_required"].includes(record?.status)) {
     const expired=record.status==="login_expired";
     return {name,host,windows:[],summary:expired?"로그인 만료":"로그인 필요",
-      login:expired?"다시 로그인":"로그인"};
+      login:expired || record.reauth?"다시 로그인":"로그인"};
   }
-  if(name==="Claude" && record?.status==="no_limits")
-    return {name,host,windows:[],summary:"한도 정보 없음",hint:"로그인됨 · Claude가 한도 수치를 보내지 않았습니다."};
-  if(record?.status==="login_required" && name==="agy")
-    return {name,host,windows:[],summary:"로그인 필요",hint:"터미널에서 agy login 실행 후 새로고침"};
+  if(record?.status==="no_limits")
+    return {name,host,windows:[],summary:"한도 정보 없음",hint:"현재 계정에서 한도 수치를 받을 수 없습니다."};
   if(record?.status==="not_installed")return {name,host,windows:[],summary:"설치 확인 필요"};
   const stale=Boolean(record?.at && now-record.at>600);
   const windows=(record?.windows || []).filter(w=>w && Number.isFinite(w.left) &&
@@ -56,22 +60,22 @@ export function quotaInfo(name, host, quota, now) {
 }
 
 // Only a user's click can request a visible login tab. Never run OAuth through exec's pipes.
-export function openClaudeLogin(view,cx,host,target,app,launcher,windowsCli) {
-  if(view.loginPending || !view.quotaInfo("Claude").login)return;
+export function openQuotaLogin(view,cx,name,host,target,app,launcher,windowsCommands) {
+  if(view.loginPending || !["Claude","Codex","agy"].includes(name) || !view.quotaInfo(name).login)return;
   const active=target.windows?"Windows":target.space?.machine==="wsl"?"WSL":"Mac";
   if(target.error || !target.space || active!==host) {
     notify({level:"error",title:target.error || "작업 공간이 바뀌었습니다. 잔여 한도를 다시 여세요."});
     return;
   }
-  const argv=target.windows?[windowsCli,"auth","login"]:[launcher,"--claude-login"];
-  const tab={name:"Claude 로그인",space:target.space.id,argv};
+  const argv=target.windows?windowsCommands[name]:[launcher,"--"+name.toLowerCase()+"-login"];
+  const tab={name:name+" 로그인",space:target.space.id,argv};
   view.loginPending=true;
   cx.spawn(async cx=>{
     try {
       const result=await exec(app,["do","tab.new",JSON.stringify(tab)],{timeout:15000});
       if(result.code!==0 || !JSON.parse(result.stdout).terminal)throw Error();
     } catch {
-      notify({level:"error",title:"로그인 탭을 열지 못했습니다",body:host+" 터미널에서 claude auth login 명령을 실행하세요."});
+      notify({level:"error",title:"로그인 탭을 열지 못했습니다",body:host+" 터미널에서 "+loginCommands[name]+" 명령을 실행하세요."});
     } finally {view.loginPending=false;cx.notify();}
   });
 }
@@ -151,9 +155,9 @@ function usageMenu(view,rows,t) {
           .child(row.at?stamp(row.at)+(row.stale?" 이전 기록":" 확인"):"")))
       .when(row.login,el=>el.child(h_flex().justify_between().items_center()
         .child(div().text_color(t.muted).child(row.summary))
-        .child(control("quota-claude-login",t).h(26).text_size(11.5).disabled(Boolean(view.loginPending))
-          .tooltip(row.host+" 터미널에서 claude auth login 실행 · 로그인 후 새로고침")
-          .on_click(action(view,cx=>view.loginClaude(row.host,cx))).child(row.login))))
+        .child(control("quota-"+row.name.toLowerCase()+"-login",t).h(26).text_size(11.5).disabled(Boolean(view.loginPending))
+          .tooltip(row.host+" 터미널에서 "+loginCommands[row.name]+" 실행 · 로그인 후 새로고침")
+          .on_click(action(view,cx=>view.loginQuota(row.name,row.host,cx))).child(row.login))))
       .when(!row.login && !row.windows.length,el=>el.child(div().text_color(t.muted).child(row.hint || row.summary)))
       .children(row.windows.map(w=>h_flex().items_center().gap(8)
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(w.label))

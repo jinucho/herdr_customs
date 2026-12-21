@@ -98,7 +98,47 @@ async def claude_usage(executable):
         await proc.wait()
 
 
+def codex_auth_status(executable, error):
+    # login status can still report a cached sign-in after the server rejects it.
+    message = json.dumps(error, ensure_ascii=False).lower()
+    if re.search(r"\b(?:401|unauthorized|unauthenticated|invalid_grant|invalid_token|"
+                 r"refresh_token_(?:expired|reused|invalidated|revoked)|token_expired)\b|"
+                 r"(?:token|session|credentials?) (?:has |is |was |been )*(?:expired|revoked|invalidated)|"
+                 r"(?:log|sign) in again", message):
+        return "login_expired"
+    try:
+        proc = subprocess.run([executable, "login", "status"], cwd=Path.home(),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unavailable"
+    if proc.returncode == 1 and re.search(rb"^\s*Not logged in\b", proc.stdout, re.M | re.I):
+        return "login_required"
+    # No ChatGPT plan limits for API keys. A network failure is not a logout.
+    if proc.returncode == 0 and b"api key" in proc.stdout.lower():
+        return "no_limits"
+    if "authentication required" in message or "not logged in" in message:
+        return "login_expired" if proc.returncode == 0 else "login_required"
+    return "unavailable"
+
+
+class CodexRPCError(Exception):
+    pass
+
+
 async def codex(executable):
+    try:
+        return await asyncio.wait_for(codex_usage(executable), 12)
+    except CodexRPCError as error:
+        reason = error.args[0]
+    except FileNotFoundError:
+        return {"status":"not_installed"}
+    except (EOFError, OSError, ValueError, KeyError, TypeError, asyncio.TimeoutError):
+        reason = None
+    return {"status": await asyncio.to_thread(codex_auth_status, executable, reason)}
+
+
+async def codex_usage(executable):
     proc = await asyncio.create_subprocess_exec(executable, "app-server",
         cwd=Path.home(), stdin=-1, stdout=-1, stderr=asyncio.subprocess.DEVNULL)
     async def send(message):
@@ -109,6 +149,8 @@ async def codex(executable):
         while line := await proc.stdout.readline():
             msg=json.loads(line)
             if msg.get("id")==i:
+                if msg.get("error"):
+                    raise CodexRPCError(msg["error"])
                 return msg["result"]
         raise EOFError()
     try:
@@ -121,7 +163,11 @@ async def codex(executable):
             row=limits.get(name) or {}
             mins=row.get("windowDurationMins")
             label={300:"5시간",10080:"주간"}.get(mins, f"{mins}분" if mins else name)
-            windows.append(window(label,row.get("usedPercent"),row.get("resetsAt")))
+            item=window(label,row.get("usedPercent"),row.get("resetsAt"))
+            if item:
+                windows.append(item)
+        if not windows:
+            raise CodexRPCError(None)
         return {"at":int(time.time()),"windows":windows}
     finally:
         if proc.returncode is None:
@@ -146,10 +192,10 @@ async def main():
             if name == "Claude":
                 return await claude(CLAUDE)
             if name == "Codex":
-                return await asyncio.wait_for(codex(CODEX), 12)
+                return await codex(CODEX)
             return await asyncio.to_thread(herdr_agy.quota)
-        except herdr_agy.LoginRequired:
-            return {"status":"login_required"}
+        except herdr_agy.LoginRequired as error:
+            return {"status":error.status}
         except FileNotFoundError:
             return {"status":"not_installed"}
         except Exception:

@@ -1,6 +1,6 @@
 import { watchUpdates, updateBadge } from "./update-client.js";
 import { View } from "gpui-kit";
-import { quotaInfo, refreshHostQuota, renderToolbar, openClaudeLogin } from "./toolbar.js";
+import { quotaInfo, refreshHostQuota, renderToolbar, openQuotaLogin } from "./toolbar.js";
 import { spaces, focused, terminals, machines, exec, nextCommand, notify, openOverlay, shared, setShared, checking } from "herdr";
 
 const APP = "@APP@";
@@ -139,8 +139,10 @@ export default class RoleLauncher extends View {
     }
   }
 
-  loginClaude(host,cx) {
-    openClaudeLogin(this,cx,host,currentTarget(),APP,LAUNCHER,"@CLAUDE@");
+  loginQuota(name,host,cx) {
+    openQuotaLogin(this,cx,name,host,currentTarget(),APP,LAUNCHER,{
+      Claude:["@CLAUDE@","auth","login"],Codex:["@CODEX@","login"],agy:[WIN_NODE,WIN_ROLE,"agy-login"]
+    });
   }
 
   quotaInfo(name) {

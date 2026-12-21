@@ -25,7 +25,7 @@ function fixture() {
       .replace(/^import .*$/gm,"").replace(/^export /gm,"");
     return vm.runInNewContext(code+"\n({"+exports+"})",ui);
   }
-  const toolbar=load("role-launcher/toolbar.js","renderToolbar,density,quotaInfo,refreshHostQuota,openClaudeLogin");
+  const toolbar=load("role-launcher/toolbar.js","renderToolbar,density,quotaInfo,refreshHostQuota,openQuotaLogin");
   const {takeoverDialog}=load("role-model-settings/takeover.js","takeoverDialog");
   const view={modelInfo:()=>({model:"test",display:"Test"}),quotaInfo:n=>toolbar.quotaInfo(n,"WSL",{},10),
     launch:(role,cx,resume)=>events.push(resume || role.id),openPicker:id=>events.push(id),
@@ -75,34 +75,50 @@ test("slow agy sign-in cannot mask Codex or open another background request",asy
   release();
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(info("agy").summary,"로그인 필요");
-  assert.match(info("agy").hint,/agy login/);
+  assert.equal(info("agy").login,"로그인");
   assert.equal(info("Codex").summary,"주간 54%");
 });
 
-test("Claude sign-in opens only on click and stays in the displayed environment",async()=>{
-  for(const host of ["Windows","WSL","Mac"]) {
+test("login tabs open only on click for the displayed CLI and environment",async()=>{
+  const win={Claude:["claude.exe","auth","login"],Codex:["codex.exe","login"],
+    agy:["node.exe","windows-role.cjs","agy-login"]};
+  for(const host of ["Windows","WSL","Mac"])for(const name of Object.keys(win)) {
     const {toolbar,view,roles,events,buttons,click}=fixture();
     const target={space:{id:"s1",machine:host==="WSL"?"wsl":null},windows:host==="Windows"};
     const cx={spawn:fn=>fn(cx),notify(){}};
-    const data={Claude:{status:"login_expired"}};
-    view.quotaInfo=name=>toolbar.quotaInfo(name,host,data,10);
-    view.loginClaude=label=>toolbar.openClaudeLogin(view,cx,label,target,"app","launcher","claude.exe");
+    const data={[name]:{status:"login_expired"}},id="quota-"+name.toLowerCase()+"-login";
+    view.quotaInfo=n=>toolbar.quotaInfo(n,host,data,10);
+    view.loginQuota=(n,h)=>toolbar.openQuotaLogin(view,cx,n,h,target,"app","launcher",win);
     toolbar.renderToolbar(view,roles,target);
-    assert.equal(view.quotaInfo("Claude").summary,"로그인 만료");
+    assert.equal(view.quotaInfo(name).summary,"로그인 만료");
+    assert.equal(view.quotaInfo(name).login,"다시 로그인");
     assert.equal(events.length,0);
-    click("quota-claude-login");
+    click(id);
+    click(id);
     await new Promise(resolve=>setImmediate(resolve));
-    assert.deepEqual(events.pop(),{name:"Claude 로그인",space:"s1",
-      argv:target.windows?["claude.exe","auth","login"]:["launcher","--claude-login"]});
-    view.loginClaude(host==="Mac"?"Windows":"Mac");
+    assert.deepEqual(events.pop(),{name:name+" 로그인",space:"s1",
+      argv:target.windows?win[name]:["launcher","--"+name.toLowerCase()+"-login"]});
+    view.loginQuota(name,host==="Mac"?"Windows":"Mac");
     assert.deepEqual(events,["notice"]);
-    data.Claude={status:"no_limits"};
-    buttons.clear();
-    toolbar.renderToolbar(view,roles,target);
-    assert.equal(view.quotaInfo("Claude").summary,"한도 정보 없음");
-    assert.ok(!buttons.has("quota-claude-login"));
-    data.Claude={windows:[{left:90,label:"주간",reset:300}]};
-    assert.equal(view.quotaInfo("Claude").summary,"주간 90%");
+    for(const record of [{status:"no_limits"},{status:"unavailable"},{windows:[{left:0,label:"주간",reset:300}]}]){
+      data[name]=record;
+      buttons.clear();
+      toolbar.renderToolbar(view,roles,target);
+      assert.ok(!buttons.has(id));
+    }
+    assert.equal(view.quotaInfo(name).summary,"주간 0%");
+  }
+});
+
+test("a signed-out response following a working account offers re-login until recovery",async()=>{
+  const {toolbar:{quotaInfo,refreshHostQuota}}=fixture();
+  const view={quota:{}},cx={spawn:fn=>fn(cx),notify(){}};
+  const active={windows:[{label:"주간",left:54,reset:200}]};
+  for(const row of [active,{status:"login_required"},{status:"login_required"},active]){
+    refreshHostQuota(view,cx,"Windows",async name=>({code:0,stdout:JSON.stringify({[name]:row})}));
+    await new Promise(resolve=>setImmediate(resolve));
+    for(const name of ["Claude","Codex","agy"])
+      assert.equal(quotaInfo(name,"Windows",view.quota.Windows,11).login,row===active?undefined:"다시 로그인");
   }
 });
 

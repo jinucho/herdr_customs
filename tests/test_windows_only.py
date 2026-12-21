@@ -49,6 +49,10 @@ class WindowsOnly(unittest.TestCase):
             adapter = [info["tools"]["node"], app/"windows-role.cjs", "check", "main"]
             self.assertIn("ok", run(*adapter, "--model", "gpt-6.2-astra", "--effort", "default"))
             self.assertIn("ok", run(*adapter, "--resume", "codex"))
+            blocked = subprocess.run([*adapter[:2], "agy-login"], env=env, stdin=subprocess.DEVNULL,
+                                     capture_output=True, encoding="utf8", timeout=10)
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertIn("터미널", blocked.stderr)
             self.assertEqual(json.loads(run(*models, "list")), saved)
             status = json.loads(run(*python, state/"customs_update.py", "status"))
             self.assertEqual(status["issues"], [])

@@ -186,10 +186,11 @@ class InstallTest(unittest.TestCase):
                    "PATH":str(tools)+os.pathsep+os.environ["PATH"]}
             with patch.dict(os.environ,env),contextlib.redirect_stdout(io.StringIO()):
                 install.install(ROOT,False,backend=True)
-                blocked=install.subprocess.run([tools/"herdr-role-session","--claude-login"],
-                    stdin=install.subprocess.DEVNULL,capture_output=True,text=True,timeout=10)
-                self.assertNotEqual(blocked.returncode,0)
-                self.assertIn("터미널",blocked.stderr)
+                for provider in ("claude","codex","agy"):
+                    blocked=install.subprocess.run([tools/"herdr-role-session",f"--{provider}-login"],
+                        stdin=install.subprocess.DEVNULL,capture_output=True,text=True,timeout=10)
+                    self.assertNotEqual(blocked.returncode,0)
+                    self.assertIn("터미널",blocked.stderr)
                 self.assertFalse((home/"app/mods").exists())
                 self.assertTrue((tools/"herdr-context.cjs").is_file())
                 self.assertTrue((tools/"herdr-lifecycle.cjs").is_file())
@@ -268,8 +269,15 @@ class InstallTest(unittest.TestCase):
 import os,sys,json
 args=sys.argv[1:]
 with open(os.environ["LOG"],"a") as log: print(" ".join(args),file=log)
-if args==["login","--status"]: sys.exit(int(os.environ["LOGIN"]))
+state=os.environ["LOGIN"]
+if args==["login","--status"]:
+    if state in ("Token has expired","network timeout"):
+        print(state,file=sys.stderr)
+        sys.exit(1)
+    sys.exit(int(state=="1"))
 if args==["usage","--json"]:
+    if state in ("HTTP 401 Unauthorized","HTTP 429 Too many requests"):
+        sys.exit(state)
     print(json.dumps({"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models",
         "buckets":[{"remaining_fraction":0.76,"window":"weekly"}]}]}}}))
 else: sys.exit(3)
@@ -284,9 +292,48 @@ else: sys.exit(3)
             for script,action in (("herdr-role-models","agy-models"),("herdr_agy.py","history")):
                 self.assertIn("agy login",invoke(script,action).stderr)
             self.assertEqual(log.read_text().splitlines(),["login --status"]*3)
+            for state,status in [("Token has expired","login_expired"),("network timeout","unavailable"),
+                                 ("HTTP 401 Unauthorized","login_expired"),("HTTP 429 Too many requests","unavailable")]:
+                log.write_text("")
+                result=invoke("herdr-quota","--only","agy",login=state)
+                self.assertEqual(json.loads(result.stdout),{"agy":{"status":status}})
+                self.assertEqual(log.read_text().splitlines(),["login --status"]+(["usage --json"] if state.startswith("HTTP") else []))
             result=invoke("herdr-quota","--only","agy",login="0")
             self.assertEqual(json.loads(result.stdout)["agy"]["windows"][0]["left"],76)
             self.assertEqual(log.read_text().splitlines()[-2:],["login --status","usage --json"])
+
+    def test_codex_quota_login_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            for name in ("herdr-quota","herdr_agy.py"):
+                shutil.copyfile(ROOT/"src/bin"/name,folder/name)
+            cli=folder/"fake codex"
+            (folder/"herdr_local.py").write_text(f"CLAUDE=CODEX={str(cli)!r}\n")
+            cli.write_text("""#!/usr/bin/env python3
+import json,os,sys
+case=os.environ["CASE"]
+if sys.argv[1:]==["login","status"]:
+    if case=="out": sys.exit("Not logged in")
+    print("Logged in using API key" if case=="key" else "Logged in using ChatGPT",file=sys.stderr)
+    sys.exit(0)
+assert sys.argv[1:]==["app-server"]
+for line in sys.stdin:
+    req=json.loads(line)
+    if "id" not in req: continue
+    if req["method"]=="initialize":
+        print(json.dumps({"id":req["id"],"result":{}}),flush=True)
+        continue
+    msg={"out":"codex account authentication required to read rate limits","cached":"authentication required",
+         "expired":"HTTP 401 Unauthorized","reused":"refresh_token_reused"}.get(case,"network error")
+    print(json.dumps({"id":req["id"],"error":{"code":-32600,"message":msg,"data":"private"}}),flush=True)
+""")
+            cli.chmod(0o755)
+            for case,status in [("out","login_required"),("cached","login_expired"),("expired","login_expired"),
+                                ("reused","login_expired"),("offline","unavailable"),("key","no_limits")]:
+                result=install.subprocess.run([sys.executable,"-B",folder/"herdr-quota","--only","Codex"],
+                    env=dict(os.environ,HOME=tmp,CASE=case),capture_output=True,text=True,timeout=10,check=True)
+                self.assertEqual(json.loads(result.stdout),{"Codex":{"status":status}},case)
+                self.assertNotIn("private",result.stderr)
 
     def test_standalone_claude_quota(self):
         # The compatibility entry point also works without configuration modules.

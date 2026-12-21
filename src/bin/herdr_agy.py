@@ -24,7 +24,21 @@ def executable():
 
 
 class LoginRequired(ValueError):
-    pass
+    def __init__(self, expired=False):
+        super().__init__("agy 로그인 필요 · 터미널에서 agy login 실행")
+        self.status = "login_expired" if expired else "login_required"
+
+
+def check_login_error(text, signed_out=False):
+    # Keep CLI output, which can contain account details, out of the exception.
+    if re.search(r"\b(?:401|unauthenticated|unauthorized|invalid_grant|invalid_token|token_expired)\b|"
+                 r"(?:token|session|login|credentials?) (?:has |is |was |been )*(?:expired|revoked|invalidated)|"
+                 r"(?:log|sign) in again", text, re.I):
+        raise LoginRequired(expired=True)
+    if re.search(r"not (?:logged|signed) in|(?:login|authentication) required", text, re.I):
+        raise LoginRequired()
+    if signed_out and not re.search(r"network|timed? ?out|connection|offline|unreachable|dns|rate limit", text, re.I):
+        raise LoginRequired()
 
 
 def signed_in_cli():
@@ -32,12 +46,12 @@ def signed_in_cli():
     cli = executable()
     try:
         result = subprocess.run([cli, "login", "--status"], cwd=tempfile.gettempdir(), timeout=5,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                encoding="utf8", errors="replace")
     except subprocess.TimeoutExpired:
         raise ValueError("agy 로그인 상태를 확인할 수 없습니다.") from None
-    if result.returncode == 1:
-        raise LoginRequired("agy 로그인 필요 · 터미널에서 agy login 실행")
     if result.returncode:
+        check_login_error(result.stdout, signed_out=result.returncode == 1)
         raise ValueError("agy 로그인 상태 확인 실패 · agy 버전을 확인하세요.")
     return cli
 
@@ -61,10 +75,14 @@ def models():
 
 
 def quota():
-    out = subprocess.check_output([signed_in_cli(), "usage", "--json"], stdin=subprocess.DEVNULL,
-                                  encoding="utf8", cwd=tempfile.gettempdir(), timeout=15, stderr=subprocess.DEVNULL)
-    result = json.loads(out)
-    if result.get("command", {}).get("name") != "usage":
+    proc = subprocess.run([signed_in_cli(), "usage", "--json"], stdin=subprocess.DEVNULL,
+                          encoding="utf8", errors="replace", cwd=tempfile.gettempdir(), timeout=15, capture_output=True)
+    if proc.returncode:
+        check_login_error(proc.stderr + "\n" + proc.stdout)
+        raise ValueError("agy 한도 정보를 확인할 수 없습니다.")
+    result = json.loads(proc.stdout)
+    if result.get("error") or (result.get("command") or {}).get("name") != "usage":
+        check_login_error(str(result.get("error") or result.get("response") or result.get("status")))
         raise ValueError("agy 한도 정보를 확인할 수 없습니다.")
     windows = []
     for group in result["command"]["data"]["groups"]:

@@ -152,6 +152,12 @@ try {
     if(result.error) throw result.error;
     process.exitCode=result.status ?? 1;
   }
+  else if(action==="agy-login" && !args.length) {
+    if(!process.stdin.isTTY)throw Error("agy 로그인은 터미널에서 실행하세요.");
+    const r=spawnSync(findAgy(),["login"],{stdio:"inherit"});
+    if(r.error)throw r.error;
+    process.exitCode=r.status ?? 1;
+  }
   else if(action==="agy-list") {
     const r=spawnSync("@PYTHON@",["-B","-X","utf8",path.join(__dirname,"herdr_agy.py"),"history"],
       {encoding:"utf8",windowsHide:true,timeout:17000,stdio:["ignore","pipe","pipe"]});
