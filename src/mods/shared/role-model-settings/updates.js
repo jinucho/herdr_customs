@@ -26,20 +26,23 @@ export function refreshUpdate(view, cx, action="status", ...args) {
 
 export function settingsTabs(view,t) {
   const tab=(id,title,active)=>Button.new("settings-"+id).h(34).px(13).rounded(5)
-    .text_size(13).text_color(active?t.foreground:t.muted).disabled(view.saving)
+    .text_size(13).text_color(active?t.foreground:t.muted).disabled(Boolean(view.saving || view.harnessBusy))
     .when(active,el=>el.bg(t.selected)).hover(el=>el.bg(t.hover))
     .on_click((_e,cx)=>{
-      if (active) return;
+      if (active || view.saving || view.harnessBusy) return;
       view.openRole=null;
       view.confirmUpdate=null;
       view.updatesOpen=id==="updates";
-      if (view.updatesOpen) refreshUpdate(view,cx);
+      view.harnessOpen=id==="harnesses";
+      if (view.harnessOpen) refreshHarnesses(view,cx);
+      else if (view.updatesOpen) refreshUpdate(view,cx);
       else if (!view.modelsStarted) view.load(cx);
       cx.notify();
     }).child(h_flex().items_center().gap(6).child(title)
       .when(id==="updates" && Boolean(updateBadge()),el=>el.child(div().size(6).rounded_full().bg(t.accent))));
   return h_flex().items_center().gap(3)
-    .child(tab("models","역할별 모델",!view.updatesOpen))
+    .child(tab("models","역할별 모델",!view.updatesOpen && !view.harnessOpen))
+    .child(tab("harnesses","하네스",view.harnessOpen))
     .child(tab("updates","업데이트",view.updatesOpen));
 }
 
@@ -151,4 +154,67 @@ export function updatesDialog(view,t) {
   }
   return v_flex().size_full().p(20).gap(14).text_size(12.5).bg(t.popover).text_color(t.foreground)
     .child(settingsTabs(view,t)).child(status).child(footer);
+}
+
+export function refreshHarnesses(view,cx,row=null) {
+  if (view.harnessBusy || (row && !row.token)) return;
+  const host=view.harnessHost;
+  view.harnessBusy=row?.id || "scan";
+  view.harnessError="";
+  view.harnessMessage="";
+  cx.notify();
+  cx.spawn(async cx=>{
+    try {
+      const result=await requestUpdate("harnesses",host,...(row?[row.id,row.token]:[]));
+      view.harnessRows=result.rows;
+      if (result.failed) view.harnessError=result.message;
+      else view.harnessMessage=result.message;
+    } catch (e) {
+      view.harnessError=String(e.message || e).slice(0,200);
+      view.harnessRows=[];
+    } finally {
+      view.harnessBusy=null;
+      cx.notify();
+    }
+  });
+}
+
+export function harnessDialog(view,t) {
+  const busy=Boolean(view.harnessBusy), host=view.harnessHost;
+  const action=(id,label,fn,disabled=busy)=>Button.new("harness-"+id).h(32).px(11).rounded(5)
+    .disabled(disabled).text_size(12).bg(t.surface).text_color(t.foreground)
+    .hover(el=>el.bg(t.hover)).focus(el=>el.bg(t.selected)).on_click((_e,cx)=>fn(cx)).child(label);
+  const switchHost=(key,label)=>action(key,label,cx=>{
+    if (busy || key===host) return;
+    view.harnessHost=key;
+    view.harnessRows=[];
+    refreshHarnesses(view,cx);
+  }).when(key===host,el=>el.bg(t.selected).text_color(t.accent));
+  const list=v_flex().id("harness-list").flex_1().min_h(0).overflow_y_scroll().gap(8);
+  for (const row of view.harnessRows || []) {
+    const updating=view.harnessBusy===row.id;
+    const label=updating?"업데이트 중…":row.token?"업데이트":"확인 필요";
+    list.child(h_flex().flex_none().items_center().p(12).gap(14).rounded(7).bg(t.surface)
+      .child(v_flex().min_w(0).flex_1().gap(6)
+        .child(h_flex().items_center().gap(12)
+          .child(div().text_size(14).font_semibold().child(row.name))
+          .child(div().text_size(12).text_color(t.muted).child([row.version,row.method].filter(Boolean).join("  ·  "))))
+        .child(div().text_size(11.5).truncate().text_color(row.reason?t.working:t.muted)
+          .tooltip([row.path,row.reason || row.command].filter(Boolean).join("\n")).child(row.reason || row.path)))
+      .child(action(row.id,label,cx=>refreshHarnesses(view,cx,row),busy || !row.token)
+        .accessibility_label(row.name+" "+label).tooltip(row.reason || row.command)
+        .when(Boolean(row.token),el=>el.bg(t.selected).text_color(t.accent))));
+  }
+  const message=view.harnessBusy==="scan"?"설치 경로와 버전을 확인하고 있습니다…"
+    :view.harnessError || view.harnessMessage || "선택한 환경의 CLI만 업데이트합니다. 실행 중인 세션은 그대로 유지됩니다.";
+  return v_flex().size_full().p(20).gap(14).bg(t.popover).text_color(t.foreground).text_size(12.5)
+    .child(settingsTabs(view,t))
+    .child(h_flex().gap(7).items_center()
+      .when(!view.distro,el=>el.child(div().font_semibold().child("macOS")))
+      .when(Boolean(view.distro),el=>el.child(switchHost("desktop","Windows")).child(switchHost("wsl","WSL · "+view.distro)))
+      .child(div().flex_1()).child(action("scan","다시 확인",cx=>refreshHarnesses(view,cx))))
+    .child(list)
+    .child(h_flex().gap(10).items_center()
+      .child(div().flex_1().min_w(0).text_size(12).text_color(view.harnessError?t.blocked:t.muted).child(message))
+      .child(action("close","닫기",()=>closeOverlay(props().overlay),false)));
 }

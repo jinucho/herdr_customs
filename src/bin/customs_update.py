@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -64,8 +65,11 @@ def add_release(files, source, platform, tools, app=None, distro=None, commit=No
     path = root / "installed.json"
     old = read(path, {})
     info = dict(meta, platform=platform, commit=commit or "")
-    if platform != "wsl":
+    if platform == "wsl":
+        info.update(tools=tools, config=os.getenv("XDG_CONFIG_HOME", ""))
+    else:
         files[root / "customs_update.py"] = ((source / "src/bin/customs_update.py").read_bytes(), 0o600)
+        files[root / "harness_update.py"] = ((source / "src/bin/harness_update.py").read_bytes(), 0o600)
         info.update(app=str(app), distro=distro, tools=dict(tools, git=shutil.which("git") or "git"),
                     config=os.getenv("XDG_CONFIG_HOME", ""))
         if old.get("commit") and version(old["version"]) < version(info["version"]):
@@ -437,6 +441,15 @@ def run(action, args):
     now = int(time.time())
     try:
         with locked(root):
+            if action == "harnesses":
+                job = read(root / "updates.json", {}).get("job")
+                if job and now-job["started"] < 120:
+                    raise Busy("Herdr Customs 설치가 끝나면 다시 확인하세요.")
+                info = read(root / "installed.json")
+                helper = root / "harness_update.py"
+                if helper.is_symlink() or digest(helper.read_bytes()) != info["files"].get(str(helper)):
+                    raise ValueError("업데이트 탭에서 하네스 도구를 복구하세요.")
+                return runpy.run_path(str(helper))["request"](info, args)
             return dispatch(root, action, args, now)
     except Busy:
         if action not in ("auto", "poll", "status"):

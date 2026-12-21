@@ -25,12 +25,17 @@ function setup(platform) {
   }
   let overlay,command;
   const api={View:class{},Button:{new:element},div:element,h_flex:element,v_flex:element,
+    spaces:()=>[{id:"s1",active:true,machine:"wsl"}],focused:()=>({space:"s1"}),
     theme:()=>({}),checking:()=>false,shared:key=>store.get(key),setShared:(key,val)=>store.set(key,val),
     notify:data=>notifications.push(data),openOverlay:o=>{overlay=o;},props:()=>overlay?.props,
     localStorage:{getItem:()=>null},nextCommand:()=>new Promise(resolve=>{command=resolve;}),
     exec:async(exe,args,opts)=>{
       if(args[0]==="list") return {code:1};
       events.push({exe,args,opts});
+      if(args[3]==="harnesses") return {code:0,stdout:JSON.stringify({rows:["codex","claude","agy"].map(id=>({
+        id,name:id,method:"네이티브",path:"/example/"+id,version:"1.0.0",
+        token:id==="agy"?"":"preview-"+id,reason:id==="agy"?"unknown":""
+      }))})};
       return {code:0,stdout:JSON.stringify({...state,alert:args[3]==="auto",running:args[3]==="install"})};
     }};
   function load(file,exports) {
@@ -39,7 +44,7 @@ function setup(platform) {
     return vm.runInNewContext(source+"\n;({"+exports+"})",{...api});
   }
   Object.assign(api,load("common/update-client.js","watchUpdates,updateBadge,requestUpdate"));
-  Object.assign(api,load("shared/role-model-settings/updates.js","refreshUpdate,settingsTabs,updatesDialog"));
+  Object.assign(api,load("shared/role-model-settings/updates.js","refreshUpdate,settingsTabs,updatesDialog,refreshHarnesses,harnessDialog"));
   const launcher=new (load(platform+"/role-launcher/main.js","Mod").Mod)();
   launcher.refreshTps=launcher.refreshQuota=()=>{};
   const settings=new (load(platform+"/role-model-settings/main.js","Mod").Mod)();
@@ -53,6 +58,34 @@ function setup(platform) {
 }
 
 for (const platform of ["macos","windows"]) {
+  test(platform+" keeps one button per CLI and scopes each action to one selected host",async()=>{
+    const {settings,launcher,cx,events,click,send,buttons}=setup(platform);
+    launcher.init({},cx);
+    send("models");
+    await tick();
+    settings.init({},cx);
+    send("harnesses");
+    await tick();
+    const host=platform==="windows"?"wsl":"desktop";
+    assert.deepEqual(Array.from(events.at(-1).args.slice(3)),["harnesses",host]);
+    const count=events.length;
+    click("harness-agy");
+    assert.equal(events.length,count);
+    assert.equal([...buttons.keys()].filter(k=>/^harness-(codex|claude|agy)$/.test(k)).length,3);
+    click("harness-codex");
+    click("harness-claude");
+    await tick();
+    assert.equal(events.length,count+1);
+    assert.deepEqual(Array.from(events.at(-1).args.slice(3)),["harnesses",host,"codex","preview-codex"]);
+    if(platform==="windows"){
+      click("harness-desktop");
+      await tick();
+      assert.deepEqual(Array.from(events.at(-1).args.slice(3)),["harnesses","desktop"]);
+    }
+    click("harness-claude");
+    await tick();
+    assert.deepEqual(Array.from(events.at(-1).args.slice(3)),["harnesses","desktop","claude","preview-claude"]);
+  });
   test(platform+" compares managed files and requires confirmation before repair",async()=>{
     const {settings,events,click,state}=setup(platform);
     state.issues=["herdr-policy.cjs"];

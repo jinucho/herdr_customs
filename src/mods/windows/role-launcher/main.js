@@ -92,7 +92,7 @@ export default class RoleLauncher extends View {
   }
 
   openModels(updates=false) {
-    openOverlay({mod:"role-model-settings",kind:"dialog",width:620,height:510,props:{updates}});
+    openOverlay({mod:"role-model-settings",kind:"dialog",width:620,height:510,props:{updates,wsl:selectedSpace(focused())?.machine==="wsl"}});
   }
 
   openPicker(mode) {

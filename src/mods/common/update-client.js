@@ -5,9 +5,10 @@ const KEY = "herdr-customs.available";
 export function updateBadge() { return shared(KEY) || ""; }
 
 export async function requestUpdate(action, ...args) {
-  const r = await exec("@PYTHON@", ["-I","-B","@UPDATER@",action,...args], {timeout:240000});
+  const r = await exec("@PYTHON@", ["-I","-B","@UPDATER@",action,...args], {timeout:action==="harnesses"?450000:240000});
   const state = JSON.parse(r.stdout);
   if (r.code !== 0 || state.failure) throw Error(state.failure || "업데이트 도구를 실행하지 못했습니다.");
+  if (action==="harnesses") return state;
   const badge = state.badge ? state.latest.version : "";
   if (updateBadge() !== badge) setShared(KEY, badge);
   if (state.alert) notify({

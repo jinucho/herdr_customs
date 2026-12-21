@@ -149,7 +149,7 @@ export function renderToolbar(view,roles,target,update="") {
     .child(popover(view,"quota-menu",quota,usageMenu(view,rows,t),true))
     .child(div().w(1).h(20).bg(t.border))
     .child(control("role-model-settings-open",t).w(34).px(0)
-      .tooltip("Herdr Customs 설정 · 역할별 모델 · 업데이트"+(update?" "+update+" 사용 가능":""))
+      .tooltip("Herdr Customs 설정 · 역할별 모델 · 하네스 · 업데이트"+(update?" "+update+" 사용 가능":""))
       .accessibility_label("Herdr Customs 설정 열기"+(update?" · "+update+" 업데이트 가능":""))
       .on_click(()=>view.openModels()).child(div().relative().size(17).child(icon("settings",17,t.muted))
         .when(Boolean(update),el=>el.child(div().absolute().right(-4).top(-3).size(8).rounded_full()

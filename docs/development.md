@@ -21,6 +21,7 @@
 | 플랫폼별 화면과 레이아웃 | [macOS 모드](../src/mods/macos/)와 [레이아웃](../src/layouts/macos.json), [Windows 모드](../src/mods/windows/)와 [레이아웃](../src/layouts/windows.json) |
 | 설치·백업·복원 | [설치 진입점](../install.py), [Windows와 WSL 연결](../windows/setup.py) |
 | 커스텀 업데이트 | [배포 버전과 이력](../src/release.json), [조회와 설치](../src/bin/customs_update.py), [알림](../src/mods/common/update-client.js), [설정 탭](../src/mods/shared/role-model-settings/updates.js) |
+| 하네스 업데이트 | [실행 파일과 설치 방식 판별](../src/bin/harness_update.py), [하네스 탭](../src/mods/shared/role-model-settings/updates.js) |
 
 설치기는 메인을 제외한 네 역할의 본문 끝에 `worker-rules.md`를 한 번 붙입니다. [역할 템플릿 이전 처리](../src/roles/templates.py)는 이전 배포본문과 로컬 본문을 비교해 추가 지침과 검토용 차이 파일을 분리합니다. 모델 설정 헤더를 보존하고 배포 본문을 갱신합니다. [사용자 지침](usage.md#사용자-지침-추가)은 실행기가 시작 시 읽습니다.
 
@@ -64,16 +65,18 @@
 ```sh
 python3 -B tests/test_install.py
 python3 -B tests/test_update.py
+python3 -B tests/test_harnesses.py
 node --test tests/*.cjs
 ```
 
-실제 Codex 샌드박스까지 확인할 때는 두 번째 명령을 `HERDR_TEST_SANDBOX=1 node --test tests/*.cjs`로 실행합니다. 기본 실행은 이 검사 하나를 건너뜁니다.
+실제 Codex 샌드박스까지 확인할 때는 마지막 명령을 `HERDR_TEST_SANDBOX=1 node --test tests/*.cjs`로 실행합니다. 기본 실행은 이 검사 하나를 건너뜁니다.
 
 | 변경 영역 | 우선 확인할 테스트 |
 | --- | --- |
 | 설치 경로·병합·검증 실패 시 복원 | [test_install.py](../tests/test_install.py) |
 | Windows 네이티브 사용자 지침 | [test_instructions.cjs](../tests/test_instructions.cjs) |
 | 태그 확인·알림·업데이트·복귀 | [test_update.py](../tests/test_update.py), [test_update_ui.cjs](../tests/test_update_ui.cjs) |
+| 하네스 설치 방식·환경 선택·개별 업데이트 | [test_harnesses.py](../tests/test_harnesses.py), [test_update_ui.cjs](../tests/test_update_ui.cjs) |
 | 권한·실행기·중계 | [test_policy.cjs](../tests/test_policy.cjs) |
 | 회신·인수·자동 기록 | [test_lifecycle.cjs](../tests/test_lifecycle.cjs), [test_history.cjs](../tests/test_history.cjs), [test_reports.cjs](../tests/test_reports.cjs), [test_autosave.cjs](../tests/test_autosave.cjs) |
 | 모델별 TPS 집계와 필터 | [test_tps.cjs](../tests/test_tps.cjs) |

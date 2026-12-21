@@ -1,5 +1,5 @@
 import { View, div } from "gpui-kit";
-import { settingsTabs, refreshUpdate, updatesDialog } from "./updates.js";
+import { settingsTabs, refreshUpdate, updatesDialog, refreshHarnesses, harnessDialog } from "./updates.js";
 import { takeoverDialog } from "./takeover.js";
 import { Button, Select, Popup, h_flex, v_flex } from "gpui-base";
 import { exec, theme, props, closeOverlay, setShared, notify, nextCommand, window } from "herdr";
@@ -65,6 +65,8 @@ export default class ModelSettings extends View {
     }
     this.dialog=props() || _props || {};
     this.mode=this.dialog.mode;
+    this.distro="@DISTRO@";
+    this.harnessHost=this.distro && this.dialog.wsl?"wsl":"desktop";
     if(this.mode==="takeover") this.loadContexts(cx);
     else if(this.mode==="agy-history") this.loadHistory(cx);
     else if(this.dialog.updates && !this.mode) { this.updatesOpen=true; refreshUpdate(this,cx); }
@@ -72,7 +74,16 @@ export default class ModelSettings extends View {
     cx.spawn(async cx => {
       for (;;) {
         const command = await nextCommand();
-        if (!this.mode && command==="updates") { this.updatesOpen=true; refreshUpdate(this,cx); continue; }
+        if (!this.mode && !this.saving && !this.harnessBusy && (command==="harnesses" || command==="updates")) {
+          this.openRole=null; this.harnessOpen=command==="harnesses"; this.updatesOpen=!this.harnessOpen;
+          if (this.harnessOpen) refreshHarnesses(this,cx);
+          else refreshUpdate(this,cx);
+          continue;
+        }
+        if (this.harnessOpen) {
+          if (command==="refresh") refreshHarnesses(this,cx);
+          continue;
+        }
         if (this.updatesOpen) {
           if (command==="refresh" && !this.updateState?.running) refreshUpdate(this,cx,"check");
           continue;
@@ -374,6 +385,7 @@ export default class ModelSettings extends View {
               .child(div().min_w(0).flex_1().truncate().text_size(12).child(row.title))
               .child(div().text_size(11).text_color(t.muted).child(row.date))))));
     }
+    if (this.harnessOpen) return harnessDialog(this,t);
     if (this.updatesOpen) return updatesDialog(this,t);
     const once=this.mode==="once";
     return v_flex().id("role-model-settings").track_focus(this.handle).w_full().min_h(0).p(20).gap(14)
