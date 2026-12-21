@@ -253,6 +253,37 @@ class InstallTest(unittest.TestCase):
                 finally:
                     terminal.write_text(json.dumps(dict(info,state="dead")))
 
+    def test_background_agy_checks_login_before_any_account_query(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name in ("herdr-quota", "herdr_agy.py", "herdr-role-models", "herdr_effort.py"):
+                shutil.copyfile(ROOT/"src/bin"/name, folder/name)
+            (folder/"herdr_local.py").write_text("CLAUDE=CODEX='unused'\nCONFIG=__import__('pathlib').Path.home()\nFRESH=[]\n")
+            agy = folder/"agy"
+            agy.write_text("""#!/usr/bin/env python3
+import os,sys,json
+args=sys.argv[1:]
+with open(os.environ["LOG"],"a") as log: print(" ".join(args),file=log)
+if args==["login","--status"]: sys.exit(int(os.environ["LOGIN"]))
+if args==["usage","--json"]:
+    print(json.dumps({"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models",
+        "buckets":[{"remaining_fraction":0.76,"window":"weekly"}]}]}}}))
+else: sys.exit(3)
+""")
+            agy.chmod(0o755)
+            log=folder/"calls"
+            def invoke(script, *args, login="1"):
+                env=dict(os.environ,HOME=tmp,LOG=str(log),LOGIN=login,PATH=tmp+os.pathsep+os.environ["PATH"])
+                return install.subprocess.run([sys.executable,"-B",folder/script,*args],env=env,capture_output=True,text=True,timeout=10)
+            result=invoke("herdr-quota","--only","agy")
+            self.assertEqual(json.loads(result.stdout),{"agy":{"status":"login_required"}})
+            for script,action in (("herdr-role-models","agy-models"),("herdr_agy.py","history")):
+                self.assertIn("agy login",invoke(script,action).stderr)
+            self.assertEqual(log.read_text().splitlines(),["login --status"]*3)
+            result=invoke("herdr-quota","--only","agy",login="0")
+            self.assertEqual(json.loads(result.stdout)["agy"]["windows"][0]["left"],76)
+            self.assertEqual(log.read_text().splitlines()[-2:],["login --status","usage --json"])
+
     def test_standalone_claude_quota(self):
         # Windows installs just this script, without the WSL configuration modules.
         with tempfile.TemporaryDirectory() as tmp:

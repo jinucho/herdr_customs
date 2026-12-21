@@ -141,9 +141,8 @@ def main():
     args = parser.parse_args()
     try:
         if args.agy_list:
-            from herdr_agy import executable
-            import subprocess
-            sys.exit(subprocess.call([executable(), 'conversations', 'list', '--sort', 'age', '--limit', '0']))
+            from herdr_agy import history
+            sys.exit(history())
         if args.takeover and not args.source_ticket or args.source_ticket and not (args.takeover or args.resume and args.conversation):
             raise ValueError('인수할 작업과 공급사를 선택하세요.')
         argv = build_command(args.role, args.task, args.resume, args.model, args.effort, args.conversation, args.takeover)

@@ -96,11 +96,28 @@ async def main():
     import herdr_agy
     from herdr_local import CLAUDE, CODEX
 
-    replies = await asyncio.gather(asyncio.wait_for(claude(CLAUDE), 9), asyncio.wait_for(codex(CODEX), 8), asyncio.to_thread(herdr_agy.quota),
-                                  return_exceptions=True)
-    result = {name: reply for name, reply in zip(("Claude", "Codex", "agy"), replies)
-              if isinstance(reply, dict)}
-    print(json.dumps(result))
+    async def collect(name):
+        try:
+            if name == "Claude":
+                return await asyncio.wait_for(claude(CLAUDE), 15)
+            if name == "Codex":
+                return await asyncio.wait_for(codex(CODEX), 12)
+            return await asyncio.to_thread(herdr_agy.quota)
+        except herdr_agy.LoginRequired:
+            return {"status":"login_required"}
+        except FileNotFoundError:
+            return {"status":"not_installed"}
+        except Exception:
+            # Never forward CLI stderr, account identifiers or authentication URLs to the UI.
+            return {"status":"unavailable"}
+
+    names = ("Claude", "Codex", "agy")
+    if sys.argv[1:]:
+        if len(sys.argv) != 3 or sys.argv[1] != "--only" or sys.argv[2] not in names:
+            sys.exit("Expected --only Claude|Codex|agy")
+        names = (sys.argv[2],)
+    replies = await asyncio.gather(*(collect(name) for name in names))
+    print(json.dumps(dict(zip(names, replies))))
 
 
 asyncio.run(main())

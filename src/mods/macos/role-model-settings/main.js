@@ -175,6 +175,8 @@ export default class ModelSettings extends View {
 
   async readAgy() {
     const r = await exec(TOOL, ["agy-models"], {timeout:20000});
+    if (r.code !== 0 && r.stderr?.includes("agy 로그인 필요"))
+      return "터미널에서 agy login 필요";
     if (r.code !== 0) throw Error("agy 조회 실패");
     const rows = JSON.parse(r.stdout);
     if (!Array.isArray(rows)) throw Error("agy 목록 오류");

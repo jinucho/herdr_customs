@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -22,8 +23,33 @@ def executable():
     raise FileNotFoundError("이 환경에서 agy 실행 파일을 찾을 수 없습니다.")
 
 
+class LoginRequired(ValueError):
+    pass
+
+
+def signed_in_cli():
+    """Background calls must never start an interactive sign-in flow."""
+    cli = executable()
+    try:
+        result = subprocess.run([cli, "login", "--status"], cwd=tempfile.gettempdir(), timeout=5,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        raise ValueError("agy 로그인 상태를 확인할 수 없습니다.") from None
+    if result.returncode == 1:
+        raise LoginRequired("agy 로그인 필요 · 터미널에서 agy login 실행")
+    if result.returncode:
+        raise ValueError("agy 로그인 상태 확인 실패 · agy 버전을 확인하세요.")
+    return cli
+
+
+def history():
+    return subprocess.call([signed_in_cli(), "conversations", "list", "--sort", "age", "--limit", "0"],
+                           stdin=subprocess.DEVNULL)
+
+
 def models():
-    out = subprocess.check_output([executable(), "models"], encoding="utf8", cwd=Path.home(), timeout=16)
+    out = subprocess.check_output([signed_in_cli(), "models"], encoding="utf8", cwd=Path.home(),
+                                  stdin=subprocess.DEVNULL, timeout=13)
     rows = {}
     for line in out.splitlines():
         slug, sep, label = line.partition("\t")
@@ -35,8 +61,8 @@ def models():
 
 
 def quota():
-    out = subprocess.check_output([executable(), "-p", "/usage", "--output-format", "json", "--print-timeout", "8s"],
-                                  encoding="utf8", cwd=tempfile.gettempdir(), timeout=10, stderr=subprocess.DEVNULL)
+    out = subprocess.check_output([signed_in_cli(), "usage", "--json"], stdin=subprocess.DEVNULL,
+                                  encoding="utf8", cwd=tempfile.gettempdir(), timeout=15, stderr=subprocess.DEVNULL)
     result = json.loads(out)
     if result.get("command", {}).get("name") != "usage":
         raise ValueError("agy 한도 정보를 확인할 수 없습니다.")
@@ -63,3 +89,10 @@ def agent_args(role, instructions, task):
     policy = Path(__file__).with_name("herdr-policy.cjs")
     name = subprocess.check_output([NODE, str(policy), "--agy-agent", role], input=instructions, text=True)
     return ["--agent",name]+(["--prompt-interactive"] if task is not None else [])
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["history"]:
+    try:
+        sys.exit(history())
+    except (ValueError, OSError) as error:
+        sys.exit(str(error))

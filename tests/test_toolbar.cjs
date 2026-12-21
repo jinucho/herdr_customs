@@ -23,7 +23,7 @@ function fixture() {
       .replace(/^import .*$/gm,"").replace(/^export /gm,"");
     return vm.runInNewContext(code+"\n({"+exports+"})",ui);
   }
-  const toolbar=load("role-launcher/toolbar.js","renderToolbar,density,quotaInfo");
+  const toolbar=load("role-launcher/toolbar.js","renderToolbar,density,quotaInfo,refreshHostQuota");
   const {takeoverDialog}=load("role-model-settings/takeover.js","takeoverDialog");
   const view={modelInfo:()=>({model:"test",display:"Test"}),quotaInfo:n=>toolbar.quotaInfo(n,"WSL",{},10),
     launch:(role,cx,resume)=>events.push(resume || role.id),openPicker:id=>events.push(id),
@@ -49,6 +49,32 @@ test("width changes retain the five roles, resume, takeover and utilities",()=>{
   }
   toolbar.renderToolbar(view,roles,{error:"no terminal"});
   assert.ok(buttons.get("role-main").disabled && buttons.get("main-resume-trigger").disabled);
+});
+
+test("slow agy sign-in cannot mask Codex or open another background request",async()=>{
+  const {toolbar:{quotaInfo,refreshHostQuota}}=fixture();
+  const view={quota:{}},calls=[],cx={spawn:fn=>fn(cx),notify(){}};
+  let release;
+  const waiting=new Promise(resolve=>{release=resolve;});
+  const read=async name=>{
+    calls.push(name);
+    if(name==="agy")await waiting;
+    if(name==="Claude")throw Error("offline");
+    const row=name==="agy"?{status:"login_required"}:{at:10,windows:[{label:"주간",left:54,reset:200}]};
+    return {code:0,stdout:JSON.stringify({[name]:row})};
+  };
+  refreshHostQuota(view,cx,"Windows",read);
+  refreshHostQuota(view,cx,"Windows",read);
+  await new Promise(resolve=>setImmediate(resolve));
+  const info=name=>quotaInfo(name,"Windows",view.quota.Windows,11);
+  assert.equal(info("Codex").summary,"주간 54%");
+  assert.equal(info("agy").summary,"조회 중");
+  assert.equal(calls.length,3);
+  release();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(info("agy").summary,"로그인 필요");
+  assert.match(info("agy").hint,/agy login/);
+  assert.equal(info("Codex").summary,"주간 54%");
 });
 
 test("expired quotas are hidden and old observations marked",()=>{

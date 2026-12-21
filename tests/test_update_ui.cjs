@@ -51,6 +51,7 @@ function setup(platform,standalone=false) {
       .replace(/^import .*$/gm,"").replace("export default class","const Mod=class").replace(/^export /gm,"");
     return vm.runInNewContext(source+"\n;({"+exports+"})",{...api});
   }
+  Object.assign(api,load("shared/role-launcher/toolbar.js","refreshHostQuota"));
   Object.assign(api,load("common/update-client.js","watchUpdates,updateBadge,requestUpdate"));
   Object.assign(api,load("shared/role-model-settings/updates.js","refreshUpdate,settingsTabs,updatesDialog,refreshHarnesses,harnessDialog"));
   const launcher=new (load(platform+"/role-launcher/main.js","Mod").Mod)();
@@ -77,10 +78,16 @@ test("Windows alone runs model, quota, TPS and harness requests locally",async()
   assert.ok(events.every(e=>e.opts.on===undefined));
   assert.ok(events.some(e=>e.args[3]?.endsWith("herdr-codex-catalog")));
   assert.ok(events.some(e=>e.args.includes("agy-models")));
-  assert.ok(events.some(e=>e.args[3]?.endsWith("herdr-quota.py") && !e.args.includes("--claude-only")));
+  assert.deepEqual(events.filter(e=>e.args[3]?.endsWith("herdr-quota.py")).map(e=>e.args.at(-1)),["Claude","Codex","agy"]);
   assert.deepEqual(Array.from(store.get("herdr.turn-tps.hosts")),["Windows"]);
   assert.equal(events.filter(e=>e.args[3]==="harnesses" && e.args[4]==="desktop").length,3);
   for(const name of ["Claude","Codex","agy"])assert.equal(launcher.quotaInfo(name),"Windows");
+});
+
+test("all three quota labels follow the selected Windows or WSL account",()=>{
+  const {launcher}=setup("windows");
+  launcher.quota={};
+  for(const name of ["Claude","Codex","agy"])assert.equal(launcher.quotaInfo(name),"WSL");
 });
 
 for (const platform of ["macos","windows"]) {

@@ -100,15 +100,16 @@ def install_windows(source, distro, dry_run, apply_files, add_desktop_ui):
                    WSL_TPS=home+"/.local/share/herdr/tps/bin/herdr-tps.cjs",CODEX=codex,CLAUDE=claude)
     files = {}
     extras = {}
+    tools = dict(claude=claude, codex=codex, node=node, hc=hc)
+    local_config = [f"{key.upper()} = {value!r}" for key, value in tools.items()]
+    files[app/"herdr_agy.py"] = ((source/"src/bin/herdr_agy.py").read_bytes(), 0o644)
     if not distro:
-        tools = dict(claude=claude, codex=codex, node=node, hc=hc)
-        local_config = ["from pathlib import Path", f"CONFIG = Path({str(config)!r})", "FRESH = ['--no-daemon']"]
-        local_config.extend(f"{key.upper()} = {value!r}" for key, value in tools.items())
-        files[app/"herdr_local.py"] = (("\n".join(local_config)+"\n").encode("utf8"), 0o600)
-        for name in ("herdr-role-models", "herdr-codex-catalog", "herdr_agy.py", "herdr_effort.py"):
+        local_config.extend(["from pathlib import Path", f"CONFIG = Path({str(config)!r})", "FRESH = ['--no-daemon']"])
+        for name in ("herdr-role-models", "herdr-codex-catalog", "herdr_effort.py"):
             files[app/name] = ((source/"src/bin"/name).read_bytes(), 0o644 if name.endswith(".py") else 0o755)
         extras = roles.stage(files, source, config, updater.state_dir(), tools,
                              lambda name: resolve(name+".exe", Path.home()/".local/bin"/(name+".exe")), ["--no-daemon"])
+    files[app/"herdr_local.py"] = (("\n".join(local_config)+"\n").encode("utf8"), 0o600)
     def add(target, path):
         text = path.read_text(encoding="utf8")
         text = re.sub(r"@([A-Z_]+)@",lambda m:json.dumps(markers[m[1]],ensure_ascii=False)[1:-1],text)

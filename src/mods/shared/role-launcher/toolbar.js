@@ -14,8 +14,29 @@ export function density(width) {
   return {models:width>=900, modelWidth, quotas, icons:width<600, fold:width<310};
 }
 
+export function refreshHostQuota(view,cx,host,read) {
+  view.readingQuota ??= new Set();
+  const quota=view.quota[host] ??= {};
+  for(const name of ["Claude","Codex","agy"]) {
+    const key=host+"."+name;
+    if(view.readingQuota.has(key))continue;
+    view.readingQuota.add(key);
+    quota[name] ??= {status:"loading"};
+    cx.spawn(async cx=>{
+      try {
+        const result=await read(name);
+        quota[name]=result.code===0 ? JSON.parse(result.stdout)[name] || {} : {};
+      } catch {quota[name]={};}
+      finally {view.readingQuota.delete(key);cx.notify();}
+    });
+  }
+}
+
 export function quotaInfo(name, host, quota, now) {
   const record=quota?.[name];
+  if(record?.status==="login_required" && name==="agy")
+    return {name,host,windows:[],summary:"로그인 필요",hint:"터미널에서 agy login 실행 후 새로고침"};
+  if(record?.status==="not_installed")return {name,host,windows:[],summary:"설치 확인 필요"};
   const stale=Boolean(record?.at && now-record.at>600);
   const windows=(record?.windows || []).filter(w=>w && Number.isFinite(w.left) &&
     (w.reset>now || (name==="agy" && !w.reset && now-record.at<600)));
@@ -24,7 +45,7 @@ export function quotaInfo(name, host, quota, now) {
   windows.sort((a,b)=>order(a)-order(b));
   const summary=windows.map(w=>short(w.label)+" "+w.left+"%").join("  ·  ");
   return {name,host,windows,stale,at:record?.at,
-    summary: summary ? summary+(stale?" *":"") : quota ? "조회 불가" : "조회 중"};
+    summary: summary ? summary+(stale?" *":"") : quota && record?.status!=="loading" ? "조회 불가" : "조회 중"};
 }
 
 function stamp(seconds) {
@@ -100,7 +121,7 @@ function usageMenu(view,rows,t) {
         .child(div().font_semibold().child(row.name+" · "+row.host))
         .child(div().text_color(row.stale?t.working:t.muted).text_size(11)
           .child(row.at?stamp(row.at)+(row.stale?" 이전 기록":" 확인"):"")))
-      .when(!row.windows.length,el=>el.child(div().text_color(t.muted).child(row.summary)))
+      .when(!row.windows.length,el=>el.child(div().text_color(t.muted).child(row.hint || row.summary)))
       .children(row.windows.map(w=>h_flex().items_center().gap(8)
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(w.label))
         .child(div().text_size(11).text_color(t.muted).child(w.reset?stamp(w.reset)+" 갱신":""))

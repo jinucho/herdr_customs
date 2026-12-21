@@ -152,7 +152,12 @@ try {
     if(result.error) throw result.error;
     process.exitCode=result.status ?? 1;
   }
-  else if(action==="agy-list") process.stdout.write(execFileSync(findAgy(),["conversations","list","--sort","age","--limit","0"],{encoding:"utf8",windowsHide:true}));
+  else if(action==="agy-list") {
+    const r=spawnSync("@PYTHON@",["-B","-X","utf8",path.join(__dirname,"herdr_agy.py"),"history"],
+      {encoding:"utf8",windowsHide:true,timeout:17000,stdio:["ignore","pipe","pipe"]});
+    if(r.status!==0)throw Error(r.stderr?.trim() || "agy 대화 목록을 읽을 수 없습니다.");
+    process.stdout.write(r.stdout);
+  }
   else if(action==="delegate") console.log(JSON.stringify(delegate(args)));
   else throw Error("Expected prepare or delegate");
 } catch(e) {console.error(e.message.split("\n")[0]);process.exitCode=1;}

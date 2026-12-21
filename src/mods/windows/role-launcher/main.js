@@ -1,6 +1,6 @@
 import { watchUpdates, updateBadge } from "./update-client.js";
 import { View } from "gpui-kit";
-import { quotaInfo, renderToolbar } from "./toolbar.js";
+import { quotaInfo, refreshHostQuota, renderToolbar } from "./toolbar.js";
 import { spaces, focused, terminals, machines, exec, nextCommand, notify, openOverlay, shared, setShared, checking } from "herdr";
 
 const APP = "@APP@";
@@ -44,7 +44,6 @@ export default class RoleLauncher extends View {
     this.error = false;
     this.lastLaunch = 0;
     this.quota = {};
-    this.readingQuota = new Set();
     if (!checking()) {
       setShared("herdr.turn-tps.hosts", HOSTS);
       watchUpdates(cx);
@@ -134,27 +133,15 @@ export default class RoleLauncher extends View {
 
   refreshQuota(cx) {
     for (const host of HOSTS) {
-      if (this.readingQuota.has(host)) continue;
-      this.readingQuota.add(host);
-      cx.spawn(async cx => {
-        try {
-          const r = host === "Windows"
-            ? await exec("@PYTHON@", ["-B","-X","utf8","@APP_HOME@\\herdr-quota.py", ...("@DISTRO@" ? ["--claude-only","@CLAUDE@"] : [])], {timeout:19000})
-            : await exec("@BIN@/herdr-quota", [], {on:"wsl",timeout:13000});
-          this.quota[host] = r.code === 0 ? JSON.parse(r.stdout) : {};
-        } catch (_) {
-          this.quota[host] = {};
-        } finally {
-          this.readingQuota.delete(host);
-          cx.notify();
-        }
-      });
+      refreshHostQuota(this,cx,host,name=>host==="Windows"
+        ? exec("@PYTHON@", ["-B","-X","utf8","@APP_HOME@\\herdr-quota.py","--only",name], {timeout:24000})
+        : exec("@BIN@/herdr-quota", ["--only",name], {on:"wsl",timeout:24000}));
     }
   }
 
   quotaInfo(name) {
     const space = selectedSpace(focused());
-    const host = !"@DISTRO@" || (name === "Claude" && space && space.machine == null) ? "Windows" : "WSL";
+    const host = "@DISTRO@" && space?.machine==="wsl" ? "WSL" : "Windows";
     return quotaInfo(name,host,this.quota[host],Date.now()/1000);
   }
 
