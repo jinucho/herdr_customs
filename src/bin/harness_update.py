@@ -129,14 +129,17 @@ def allowed_dir(directory, platform):
         platform == "wsl" and re.match(r"^/mnt/[a-z](?:/|$)", str(directory), re.I))
 
 
-def find_binary(binary, dirs, platform):
+def binary_candidates(binary, dirs, platform):
     # Don't let Windows implicitly search the workspace before the explicit PATH.
     for directory in dirs:
         if allowed_dir(directory, platform):
             candidate = Path(directory) / binary
             if candidate.is_file() and os.access(candidate, os.X_OK):
-                return str(candidate)
-    return None
+                yield str(candidate)
+
+
+def find_binary(binary, dirs, platform):
+    return next(binary_candidates(binary, dirs, platform), None)
 
 
 def invoke(argv, env, timeout=8):
@@ -182,6 +185,27 @@ def executable(info, name):
     return path
 
 
+def owning_npm(modules, platform, env):
+    # A version manager's Node may precede the npm that installed this CLI.
+    binary = "npm.cmd" if platform == "windows" else "npm"
+    seen = set()
+    for npm in binary_candidates(binary, env["PATH"].split(os.pathsep), platform):
+        try:
+            real = Path(npm).resolve()
+            if real in seen or not allowed_dir(real, platform):
+                continue
+            seen.add(real)
+            result = invoke([npm, "root", "-g"], env)
+            root = Path(result.stdout.strip())
+            if not result.returncode and root.is_absolute() and root.resolve() == modules:
+                return npm
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            continue
+    if not seen:
+        raise ValueError(binary+"을 찾을 수 없습니다.")
+    raise ValueError("이 패키지를 전역으로 설치한 npm을 찾을 수 없습니다.")
+
+
 def plan(name, path, platform, env):
     real = path.resolve()
     home = Path.home()
@@ -209,10 +233,7 @@ def plan(name, path, platform, env):
             meta = json.loads((parent/"package.json").read_text(encoding="utf8"))
             if meta.get("name") != NPM[name]:
                 raise ValueError("npm 패키지 이름이 일치하지 않습니다.")
-            npm = tool("npm.cmd" if windows else "npm")
-            root = invoke([npm, "root", "-g"], env)
-            if root.returncode or Path(root.stdout.strip()).resolve() != parent.parent.parent:
-                raise ValueError("현재 npm의 전역 설치 위치와 다릅니다.")
+            npm = owning_npm(parent.parent.parent, platform, env)
             return "npm", [npm, "install", "-g", NPM[name]+"@latest"]
     if platform == "wsl" and name == "claude" and path == Path("/usr/bin/claude"):
         owner = invoke(["/usr/bin/dpkg-query","-S",str(path)], env)

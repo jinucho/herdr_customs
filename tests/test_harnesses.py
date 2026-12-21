@@ -220,6 +220,62 @@ esac
         self.assertIn("1.1.1 → 2.2.2", result["message"])
         self.assertEqual(self.log.read_text(), "install -g @openai/codex@latest\n")
 
+    def test_windows_npm_selects_matching_root_and_rechecks_before_install(self):
+        self.info["platform"] = "windows"
+        package = self.home/"Roaming/npm/node_modules/@openai/codex"
+        cli = package/"node_modules/@openai/codex-win32-x64/vendor/bin/codex.exe"
+        cli.parent.mkdir(parents=True)
+        shutil.copy(self.bin/"codex", cli)
+        (package/"package.json").write_text('{"name":"@openai/codex"}')
+        self.info["tools"]["codex"] = str(cli)
+        fnm, broken, system = [self.home/p/"npm.cmd" for p in ("fnm", "broken", "Program Files/nodejs")]
+        self.info["tools"]["node"] = str(fnm.parent/"node.exe")
+        os.environ["PATH"] = os.pathsep.join([str(broken.parent), str(system.parent), "/usr/bin", "/bin"])
+        self.script(fnm, 'test "$1" = root && echo "$HOME/fnm/node_modules"')
+        self.script(broken, "exit 1")
+        self.script(system, """
+case "$1" in
+  root) echo "$HOME/Roaming/npm/node_modules" ;;
+  view) echo '"2.2.2"' ;;
+  install) echo "$*" >> "$HOME/calls"; touch "$HOME/codex.new" ;;
+  *) exit 9 ;;
+esac
+""")
+        row = h.manage(self.info, ["check", "codex"])["rows"][0]
+        self.assertEqual(row["method"], "npm", row["reason"])
+        self.assertEqual(row["status"], "available")
+        self.assertFalse(self.log.exists())
+        # An old preview must not authorize a different npm, even for the same root.
+        shutil.copy(system, broken)
+        with self.assertRaisesRegex(ValueError, "다시 조회"):
+            h.manage(self.info, ["codex", row["token"]])
+        broken.unlink()
+        system.rename(system.with_suffix(".bak"))
+        with self.assertRaisesRegex(ValueError, "다시 조회"):
+            h.manage(self.info, ["codex", row["token"]])
+        blocked = h.manage(self.info, ["check", "codex"])["rows"][0]
+        self.assertFalse(blocked["token"])
+        self.assertIn("전역", blocked["reason"])
+        self.assertFalse(self.log.exists())
+        system.with_suffix(".bak").rename(system)
+        result = h.manage(self.info, ["codex", row["token"]])
+        self.assertIn("1.1.1 → 2.2.2", result["message"])
+        self.assertEqual(self.log.read_text(), "install -g @openai/codex@latest\n")
+
+    def test_npm_skips_failed_and_duplicate_paths(self):
+        modules = self.home/"lib/node_modules"
+        first, alias, owner = (self.home/p/"npm" for p in ("node", "alias", "other"))
+        self.script(first, "exit 1")
+        alias.parent.mkdir()
+        alias.symlink_to(first)
+        self.script(owner, "exit 1")
+        env = {"PATH": os.pathsep.join(str(p.parent) for p in (first, alias, owner))}
+        responses = [subprocess.TimeoutExpired("npm", 8),
+                     subprocess.CompletedProcess([], 0, str(modules)+"\n")]
+        with patch.object(h, "invoke", side_effect=responses) as invoke:
+            self.assertEqual(h.owning_npm(modules, "wsl", env), str(owner))
+            self.assertEqual([call.args[0][0] for call in invoke.call_args_list], [str(first), str(owner)])
+
     def test_package_ownership_beats_update_subcommand(self):
         env=h.host_environment(self.info)
         brew = self.home/"brew/bin/brew"
@@ -246,6 +302,7 @@ esac
                 method, command=h.plan(key,folder/"bin"/key,platform,env)
                 self.assertEqual(method,"npm")
                 self.assertEqual(command[1:],["install","-g",package+"@latest"])
+        env["PATH"] = str(self.bin)
         self.script(self.bin/"npm",'echo "$HOME/other/node_modules"')
         with self.assertRaisesRegex(ValueError,"전역"):
             h.plan("codex",self.home/"npm/node_modules/@openai/codex/bin/codex","macos",env)
