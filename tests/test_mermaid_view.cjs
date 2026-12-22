@@ -21,7 +21,7 @@ function chart(unit=1,legacy=false) {
   const Chart=vm.runInNewContext(source+"\nMermaidView",{
     View:class{},div:element,h_flex:element,v_flex:element,image:element,
     settings:()=>({zoom:unit}),props:()=>({}),theme:()=>({})});
-  const view=new Chart(), cx={notify(){},stop_propagation(){}};
+  const view=new Chart(), cx={stopped:0,notify(){},stop_propagation(){this.stopped++;}};
   const render=()=>{elements.clear();view.render(cx);};
   const emit=(id,event,data={})=>{elements.get(id)[event](data,cx);render();};
   const pointer=(event,x,y,id="viewport",pressed_button="left")=>emit(id,event,{position:{x,y},pressed_button});
@@ -30,8 +30,58 @@ function chart(unit=1,legacy=false) {
   view.doc={id:"demo",charts:[{w:1000,h:800},{w:210,h:500}]};
   render();
   emit("viewport","on_size_change",{width:500*unit,height:400*unit});
-  return {view,click,pointer,emit,elements};
+  return {view,click,pointer,emit,elements,cx};
 }
+
+test("Ctrl+wheel keeps a panned image point under the pointer at non-default UI zoom",()=>{
+  const {view,click,pointer,emit,cx}=chart(2);
+  click("natural");
+  pointer("on_mouse_down",350,410);
+  pointer("on_window_mouse_move",450,350);
+  pointer("on_window_mouse_up",450,350);
+  const before=[view.x,view.y], stopped=cx.stopped;
+  const wheel=y=>emit("viewport","on_scroll_wheel",{modifiers:{control:true},local_position:{x:200,y:510},
+    delta:{x:0,y:y*48},delta_lines:{x:0,y:y*3}});
+  wheel(1);
+  assert.equal(view.zoom,1.25);
+  assert.equal((100-view.x)/view.zoom,100-before[0]);
+  assert.equal((255-view.y)/view.zoom,255-before[1]);
+  wheel(-1);
+  assert.deepEqual([view.x,view.y,view.zoom],[...before,1]);
+  assert.equal(cx.stopped,stopped+2);
+});
+
+test("Ctrl+wheel starts at fit, handles narrow charts and ignores panel offsets",()=>{
+  const {view,click,emit}=chart();
+  click("next");
+  const x=view.x, y=view.y;
+  const wheel=dy=>emit("viewport","on_scroll_wheel",{modifiers:{control:true},position:{x:1610,y:470},
+    bounds:{x:1410,y:170},delta:{x:0,y:dy}});
+  wheel(100);
+  assert.equal(view.zoom,0.98);
+  assert.ok(Math.abs(view.x-(200+(x-200)*1.25))<1e-10);
+  assert.ok(Math.abs(view.y-(300+(y-300)*1.25))<1e-10);
+  const anchoredX=view.x;
+  emit("viewport","on_scroll_wheel",{modifiers:{},delta:{x:0,y:25}});
+  assert.equal(view.x,anchoredX);
+  assert.equal(view.zoom,0.98);
+  click("fit");
+  assert.deepEqual([view.x,view.y,view.zoom],[x,y,0]);
+});
+
+test("trackpad bursts accumulate before repaint and stay within zoom limits",()=>{
+  const {view,click,elements,cx}=chart();
+  click("natural");
+  const dispatch=elements.get("viewport").on_scroll_wheel;
+  const wheel=y=>dispatch({modifiers:{control:true},local_position:{x:125,y:80},delta:{x:0,y}},cx);
+  wheel(50);wheel(50);
+  assert.ok(Math.abs(view.zoom-1.25)<1e-10);
+  assert.ok(Math.abs((125-view.x)/view.zoom-375)<1e-10);
+  for(let i=0;i<20;i++)wheel(100);
+  assert.equal(view.zoom,4);
+  for(let i=0;i<30;i++)wheel(-100);
+  assert.equal(view.zoom,0.1);
+});
 
 test("Mermaid pan follows the pointer at UI zoom, stops on release and clamps at edges",()=>{
   const {view,click,pointer,elements}=chart(2);
