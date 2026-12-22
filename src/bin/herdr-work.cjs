@@ -4,7 +4,12 @@ const path = require("node:path");
 const os = require("node:os");
 const {randomUUID} = require("node:crypto");
 const {execFileSync} = require("node:child_process");
-const {DatabaseSync} = require("node:sqlite");
+// A foreground role launcher only needs the host identity helpers. Load
+// SQLite in the process that actually opens the ledger or history.
+function openDatabase(...args) {
+  const {DatabaseSync}=require("node:sqlite");
+  return new DatabaseSync(...args);
+}
 
 const {migrate,ownerContext,contextAction} = require("./herdr-context.cjs");
 const lifecycle=require("./herdr-lifecycle.cjs");
@@ -171,7 +176,7 @@ function codexHistory(cwd,id=null,legacyTask=null,verifiedRole=null,dirs=null,re
   const matches=new Map();
   for(const dir of dirs || [...new Set([process.env.CODEX_SQLITE_HOME || main,main,privateDir])])
   for(const file of entries(dir).filter(e=>/^state_\d+\.sqlite$/.test(e.name))){
-    const db=new DatabaseSync(path.join(dir,file.name),{readOnly:true});
+    const db=openDatabase(path.join(dir,file.name),{readOnly:true});
     try {
       const fields=requireFile?"id,cwd,first_user_message,rollout_path":"id,cwd,first_user_message";
       const rows=db.prepare("SELECT "+fields+" FROM threads WHERE source='cli' AND instr(first_user_message,?)>0")
@@ -219,7 +224,7 @@ function claudeHistory(cwd,id=null,session=null) {
 function agyHistory(cwd,id,root=path.join(os.homedir(),".gemini","antigravity-cli")) {
   const file=path.join(root,"conversation_summaries.db");
   if(!fs.existsSync(file)) return [];
-  const db=new DatabaseSync(file,{readOnly:true});
+  const db=openDatabase(file,{readOnly:true});
   try {
     // agy may checkpoint the summary before indexing the first turn in FTS.
     // Confirm the work ID against the initial user turn of same-project sessions.
@@ -322,7 +327,7 @@ function publishReport(db,ns,id,verify,kind,body,hc,requestId) {
 
 function boundReport([file,ns,id,token,exe],kind,body,requestId) {
   if(!fs.existsSync(file) || !idPattern.test(id) || !uuid.test(token)) throw Error("Invalid delegation binding");
-  const db=new DatabaseSync(file);
+  const db=openDatabase(file);
   try {
     db.exec("PRAGMA busy_timeout=15000");
     return publishReport(db,ns,id,row=>row.binding===token,kind,body,hcClient(exe,ns),requestId);
@@ -332,7 +337,7 @@ function boundReport([file,ns,id,token,exe],kind,body,requestId) {
 function openLedger(store) {
   const dbFile=path.join(store,"work.sqlite3");
   fs.mkdirSync(store,{recursive:true,mode:0o700});
-  const db=new DatabaseSync(dbFile);
+  const db=openDatabase(dbFile);
   try {
     db.exec("PRAGMA busy_timeout=15000");
     if (db.prepare("PRAGMA user_version").get().user_version<4) tx(db,()=>{

@@ -49,9 +49,9 @@ function cleanOptions(args, provider) {
     const arg = args[i];
     if (provider === "codex") {
       if (["--approve-for-me", "--full-auto", "--yolo", "--dangerously-bypass-approvals-and-sandbox"].includes(arg)) continue;
-      if (["--sandbox", "-s", "--ask-for-approval", "-a"].includes(arg)) { i++; continue; }
-      if (/^--(?:sandbox|ask-for-approval)=/.test(arg)) continue;
-      if ((arg === "-c" || arg === "--config") && /^(permissions\.herdr-readonly-net\.|(?:default_permissions|sandbox_mode|approvals_reviewer|approval_policy)\s*=)/.test(args[i+1])) { i++; continue; }
+      if (["--sandbox", "-s", "--ask-for-approval", "-a", "--add-dir"].includes(arg)) { i++; continue; }
+      if (/^--(?:sandbox|ask-for-approval|add-dir)=/.test(arg)) continue;
+      if ((arg === "-c" || arg === "--config") && /^(permissions\.herdr-readonly-net\.|(?:default_permissions|sandbox_mode|approvals_reviewer|approval_policy|sandbox_workspace_write\.writable_roots)\s*=)/.test(args[i+1])) { i++; continue; }
     } else {
       if (arg === "--dangerously-skip-permissions") continue;
       const mode = provider === "agy" ? "--mode" : "--permission-mode";
@@ -195,7 +195,15 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
         throw Error("검증 역할에는 --permission-profile을 지원하는 Codex가 필요합니다. Codex를 업데이트하세요.");
     }
     if (checking) flags = [...profile("herdr-verify",writes),"-c",'default_permissions="herdr-verify"',"-a","never","-c",'approval_policy="never"'];
-    else flags = ["--approve-for-me","-c",'approvals_reviewer="auto_review"',...writes.flatMap(dir => ["--add-dir",dir])];
+    else {
+      // Codex 0.178+ rejects --add-dir before loading a stored thread. Keep
+      // this launch's writable paths (especially its new relay) in the
+      // workspace-write sandbox without adding workspaces on resume.
+      const roots = args.includes("resume")
+        ? ["-c","sandbox_workspace_write.writable_roots="+quote(writes)]
+        : writes.flatMap(dir => ["--add-dir",dir]);
+      flags = ["--approve-for-me",...roots];
+    }
     for (const [key,value] of Object.entries(env)) flags.push("-c","shell_environment_policy.set."+key+"="+quote(value));
     const prefix = "shell_environment_policy.include_only=";
     for (let i=0;i<args.length;i++) if (args[i].startsWith(prefix)) {

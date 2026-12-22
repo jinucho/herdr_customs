@@ -4,7 +4,6 @@ const fs=require("node:fs");
 const os=require("node:os");
 const path=require("node:path");
 const {fileURLToPath}=require("node:url");
-const {DatabaseSync}=require("node:sqlite");
 const {spawn}=require("node:child_process");
 const {createHash}=require("node:crypto");
 const {openLedger,tx,directory,agentIdentity,hcClient}=require("./herdr-work.cjs");
@@ -32,6 +31,7 @@ function fileWithin(root,file) {
 }
 function select(file,fn) {
   if(!fs.existsSync(file))return [];
+  const {DatabaseSync}=require("node:sqlite");
   const db=new DatabaseSync(file,{readOnly:true});
   try{return fn(db);}finally{db.close();}
 }

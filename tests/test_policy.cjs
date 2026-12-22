@@ -35,6 +35,9 @@ test("fresh, delegated and resumed sessions resolve policy from role and host",t
       assert.ok(path.isAbsolute(plan.env.HERDR_SCRATCH_DIR));
       if(provider==="codex") {
         assert.equal(args.includes("--approve-for-me"),!verify);
+        assert.equal(args.includes("--add-dir"),!verify && route!=="resume");
+        assert.ok(!args.some(v=>v.startsWith("approvals_reviewer=")));
+        assert.equal(args.some(v=>v.startsWith("sandbox_workspace_write.writable_roots=")),!verify && route==="resume");
         assert.equal(args.includes('default_permissions="herdr-verify"'),verify);
         assert.equal(Boolean(plan.env.HERDR_ROLE_RELAY),role==="main");
         if(role==="main") {
@@ -160,6 +163,30 @@ test("agy host relays only Herdr requests bound to the role and project",t=>{
   }
 });
 
+test("Codex resume replaces stored directories and binds this launch's relay",t=>{
+  const req=fixture(t), conversation=require("node:crypto").randomUUID();
+  for(const suffix of [[],[conversation]]) {
+    const plan=launchPolicy({...req,role:"main",argv:["codex","--add-dir","old",
+      "--add-dir=other","--config",'approvals_reviewer="auto_review"',
+      "-c",'sandbox_workspace_write.writable_roots=["obsolete"]',"resume","--no-daemon",
+      "-c",'developer_instructions="Herdr main"',...suffix]});
+    const args=plan.argv;
+    assert.ok(args.includes("resume") && args.includes("--approve-for-me"));
+    assert.ok(args.some(v=>v.startsWith('developer_instructions="Herdr main')));
+    assert.ok(!args.some(v=>v.startsWith("--add-dir") || v.startsWith("approvals_reviewer=") || v==="old"));
+    if(suffix.length)assert.equal(args.at(-1),conversation);
+    const key="sandbox_workspace_write.writable_roots=";
+    const values=args.filter(v=>v.startsWith(key));
+    assert.equal(values.length,1);
+    const allowed=JSON.parse(values[0].slice(key.length));
+    assert.deepEqual(allowed,[plan.env.HERDR_SCRATCH_DIR,path.dirname(plan.env.UV_CACHE_DIR),
+      path.join(path.dirname(req.store),"handoffs"),plan.env.HERDR_ROLE_RELAY]);
+    assert.ok(allowed.every(dir=>fs.statSync(dir).isDirectory()));
+  }
+  const fresh=launchPolicy({...req,role:"code",argv:["codex","resume"],hasTask:true,materialize:false});
+  assert.ok(fresh.argv.includes("--add-dir"));
+});
+
 test("verification rejects historical overrides and a state path pointing into the project",t=>{
   const req=fixture(t);
   const p=launchPolicy({...req,role:"reviewer",argv:["codex","--sandbox=danger-full-access",
@@ -243,6 +270,7 @@ test("Windows role adapter passes the resolved command and environment to the na
       return {status:0};
     };`);
   const env={...process.env,HOME:home,USERPROFILE:home,LOCALAPPDATA:path.join(home,"local"),HC_TERMINAL_ID:"t3",HERDR_AUTOSAVE:"1"};
+  delete env.NODE_NO_WARNINGS;
   const conversation=require("node:crypto").randomUUID();
   for(const [role,model,args,expected] of [
     ["main","gpt-test",[],"--approve-for-me"],["main","gpt-test",["--resume","codex"],"resume"],
@@ -256,6 +284,11 @@ test("Windows role adapter passes the resolved command and environment to the na
     const r=spawnSync(process.execPath,["-r",stub,adapter,"open",role,...args],{cwd,env,encoding:"utf8",timeout:10000});
     assert.equal(r.status,0,r.stderr);
     const launch=JSON.parse(r.stdout);
+    assert.doesNotMatch(r.stderr,/ExperimentalWarning: SQLite/);
+    if(args[0]==="--resume" && args[1]==="codex"){
+      assert.ok(!launch.argv.includes("--add-dir"));
+      assert.ok(launch.argv.some(v=>v.startsWith("sandbox_workspace_write.writable_roots=")));
+    }
     assert.equal(launch.source,fs.realpathSync.native(cwd));
     if(!model.startsWith("gemini"))assert.match(launch.argv.join(" "),/jinucho\/herdr_customs/);
     assert.equal(launch.cwd,launch.source);
