@@ -455,7 +455,8 @@ print(json.dumps({"type":"control_response","response":{"request_id":request["re
                     install.install(source,True)
                 self.assertIn("변경 예정 0개",preview.getvalue())
                 self.assertTrue((app/"mods/math-view/main.js").is_file())
-                self.assertTrue((app/"mods/mermaid-view/main.js").is_file())
+                self.assertEqual((app/"mods/mermaid-view/main.js").read_bytes(),
+                                 (source/"src/mods/shared/mermaid-view/main.js").read_bytes())
                 self.assertTrue((tools/"herdr-mermaid.cjs").is_file())
                 install.subprocess.run([tools/"herdr-mermaid","--help"],stdout=install.subprocess.DEVNULL,check=True)
                 self.assertEqual(install.subprocess.run([tools/"herdr-math","--check"]).returncode, 0)

@@ -44,16 +44,15 @@ export function newSpace(machine, agent) {
 
 export function openTab(space, agent) {
   const machine = activeMachine(space);
-  const { folder, argv } = shell(machine);
   if (!space) {
     run("space.new", newSpace(machine, agent && { tab: agent.name, argv: agent.run }));
     return;
   }
+  // Omit folder for both shells and agents. Herdr resolves the focused
+  // pane's live directory at launch and retries at home if it disappeared.
+  const { argv } = shell(machine);
   run("tab.new", {
     space: space.id,
-    // Without an explicit folder Herdr inherits the focused pane's live
-    // directory and retries at home if the directory no longer exists.
-    ...(agent && folder ? { folder } : {}),
     ...(agent ? { name: agent.name, argv: agent.run } : argv ? { argv } : {})
   });
 }

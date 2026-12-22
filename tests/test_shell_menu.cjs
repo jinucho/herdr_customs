@@ -61,18 +61,35 @@ for (const windows of [true,false]) test((windows?"Windows":"WSL")+" + uses only
   f.click("worktree-open");
   assert.deepEqual(f.actions.pop(),["worktree",space]);
   assert.equal(f.queries.at(-1).on,windows?null:"wsl");
-  f.queries.at(-1).resolve([{key:"agent",name:"Agent",installed:true,run:["agent","start"]}]);
+  f.queries.at(-1).resolve([{key:"codex",name:"Codex",installed:true,run:["codex"]}]);
   await new Promise(resolve=>setImmediate(resolve));
   if(!windows) {
     f.queries[0].resolve([{key:"late",name:"Windows",installed:true,run:["wrong"]}]);
     await new Promise(resolve=>setImmediate(resolve));
   }
+  f.focus({space,terminal:windows?"t2":"wsl/t2",cwd});
   f.render();
   assert.ok(!f.rows.has("late"));
-  f.click("agent");
+  f.click("codex");
   f.key();
-  for (const action of f.actions)assert.deepEqual(action,["tab.new",{space,folder,name:"Agent",argv:["agent","start"]}]);
+  for (const action of f.actions)assert.deepEqual(action,["tab.new",{space,name:"Codex",argv:["codex"]}]);
   assert.equal(f.actions.length,2);
+});
+
+for (const distro of ["","Ubuntu"]) test("agent uses home only when creating the first space ("+(distro||"Windows")+")",async ()=>{
+  const f=fixture(distro);
+  f.select(null);
+  f.render();
+  f.queries.at(-1).resolve([{key:"claude",name:"Claude Code",installed:true,run:["claude","--verbose"]}]);
+  await new Promise(resolve=>setImmediate(resolve));
+  f.render();
+  f.click("claude");
+  const [cmd,target]=f.actions.pop();
+  assert.equal(cmd,"space.new");
+  assert.equal(target.machine,distro?"wsl":"");
+  assert.equal(target.folder,distro?"@WSL_HOME@":"@WIN_HOME@");
+  assert.equal(target.tab,"Claude Code");
+  assert.deepEqual(target.argv,["claude","--verbose"]);
 });
 
 test("an empty workspace keeps the Ubuntu default",()=>{

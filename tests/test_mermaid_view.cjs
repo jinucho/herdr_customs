@@ -69,6 +69,25 @@ test("Ctrl+wheel starts at fit, handles narrow charts and ignores panel offsets"
   assert.deepEqual([view.x,view.y,view.zoom],[x,y,0]);
 });
 
+test("two-axis pixel scrolling and Control zoom work together without the platform key",()=>{
+  const {view,click,emit}=chart(2);
+  click("natural");
+  click("larger");
+  assert.equal(view.zoom,1.25);
+  click("smaller");
+  const scroll=(x,y,control=false)=>emit("viewport","on_scroll_wheel",{
+    modifiers:{control,platform:false},local_position:{x:300,y:250},delta:{x,y}
+  });
+  scroll(25,-41);
+  assert.deepEqual([view.x,view.y,view.zoom],[-237.5,-220.5,1]);
+  scroll(0,100,true);
+  assert.equal(view.zoom,1.25);
+  assert.equal((150-view.x)/view.zoom,387.5);
+  assert.equal((125-view.y)/view.zoom,345.5);
+  scroll(0,-100,true);
+  assert.deepEqual([view.x,view.y,view.zoom],[-237.5,-220.5,1]);
+});
+
 test("trackpad bursts accumulate before repaint and stay within zoom limits",()=>{
   const {view,click,elements,cx}=chart();
   click("natural");
