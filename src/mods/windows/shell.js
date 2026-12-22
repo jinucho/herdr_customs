@@ -1,8 +1,17 @@
-import { run } from "herdr";
+import { focused, run, terminals } from "herdr";
 
 // The null machine is Windows. Default to Ubuntu only on dual installations.
 export function activeMachine(space) {
   return space ? space.machine ?? null : "@DISTRO@" ? "wsl" : null;
+}
+
+export function activeFolder(space) {
+  const current = focused();
+  if (!space || current?.space !== space.id || !current.terminal) return null;
+  const address = current.terminal;
+  if (space.machine ? !address.startsWith(space.machine + "/") : address.includes("/")) return null;
+  const live = terminals().find(t => t.address === address);
+  return live?.foreground?.cwd || current.cwd || live?.cwd;
 }
 
 // PowerShell tracks its own location separately from the process directory
@@ -48,11 +57,13 @@ export function openTab(space, agent) {
     run("space.new", newSpace(machine, agent && { tab: agent.name, argv: agent.run }));
     return;
   }
-  // Omit folder for both shells and agents. Herdr resolves the focused
-  // pane's live directory at launch and retries at home if it disappeared.
+  // An agent launched with argv can otherwise start in the space's
+  // original folder, even after the active shell has changed directories.
+  const folder = agent && activeFolder(space);
   const { argv } = shell(machine);
   run("tab.new", {
     space: space.id,
+    ...(folder ? { folder } : {}),
     ...(agent ? { name: agent.name, argv: agent.run } : argv ? { argv } : {})
   });
 }

@@ -111,8 +111,7 @@ def menu(code):
     code = once(code, "const space = spaces().find(s => s.active);", """const space = spaces().find(s => s.active);
     const machine = activeMachine(space);
     if (machine !== this.machine) this.init({}, cx);
-    const terminal = shell(machine), current = focused();
-    const cwd = space && current?.space === space.id && current.terminal ? current.cwd : null;""")
+    const terminal = shell(machine), cwd = activeFolder(space);""")
     code = once(code, '"Terminal", () => run("tab.new", { space: space?.id }), shortcut("tab.new"))',
                 'terminal.label, () => openTab(space), cwd || terminal.folder).tooltip(cwd || terminal.folder || shortcut("tab.new"))')
     code = once(code, 'run("space.new")', 'run("space.new", newSpace(machine))')
@@ -121,7 +120,7 @@ def menu(code):
     code, count = re.subn(r'run\("tab\.new", \{ (?:name: \w+\.name, )?space: space\?\.id, argv: (\w+)\.run \}\)',
                           r'openTab(space, \1)', code)
     require(count and 'run("tab.new"' not in code, "new-menu · 에이전트 실행")
-    return 'import { focused } from "herdr";\nimport { activeMachine, newSpace, shell, openTab } from "./shell.js";\n'+code
+    return 'import { activeFolder, activeMachine, newSpace, shell, openTab } from "./shell.js";\n'+code
 
 
 def clone(files, app, original, dest, build):

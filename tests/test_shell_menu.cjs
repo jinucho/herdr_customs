@@ -11,12 +11,12 @@ function fixture(distro="Ubuntu") {
     .replaceAll("@DISTRO@",distro).replace(/^import .*$/gm,"").replace(/^export (default )?/gm,"");
   const actions=[], rows=new Map(), queries=[], cache={};
   const spaces=[{id:"wsl/s1",machine:"wsl"},{id:"s2",machine:null,active:true},{id:"wsl/s3",machine:"wsl"}];
-  let keydown,focus;
+  let keydown,focus,live;
   const el=new Proxy({},{get:(_,key)=>(...args)=>{
     if(key==="on_key_down")keydown=args[0];
     return el;
   }});
-  const env={spaces:()=>spaces,focused:()=>focus,panes:()=>[{focused:true,cwd:"work"}],theme:()=>({}),
+  const env={spaces:()=>spaces,focused:()=>focus,terminals:()=>live?[live]:[],panes:()=>[{focused:true,cwd:"work"}],theme:()=>({}),
     View:class{},svg:()=>el,image:()=>el,div:()=>el,v_flex:()=>el,h_flex:()=>el,
     knownAgents:({on})=>new Promise(resolve=>queries.push({on,resolve})),
     shared:k=>cache[k],setShared:(k,v)=>cache[k]=v,props:()=>({}),closeOverlay(){},
@@ -28,7 +28,7 @@ function fixture(distro="Ubuntu") {
   menu.init({},cx);
   menu.row=(id,icon,name,action,hint)=>{rows.set(id,{name,action,hint});return el;};
   return {actions,queries,rows,render(){rows.clear();menu.render(cx);},click:id=>rows.get(id).action(),
-    focus:value=>{focus=value;},select:id=>spaces.forEach(s=>s.active=s.id===id),key:()=>keydown({modifiers:{},key:"1"})};
+    focus:(value,info)=>{focus=value;live=info;},select:id=>spaces.forEach(s=>s.active=s.id===id),key:()=>keydown({modifiers:{},key:"1"})};
 }
 
 for (const windows of [true,false]) test((windows?"Windows":"WSL")+" + uses only the active space",async ()=>{
@@ -71,9 +71,19 @@ for (const windows of [true,false]) test((windows?"Windows":"WSL")+" + uses only
   f.render();
   assert.ok(!f.rows.has("late"));
   f.click("codex");
+  const expected=folder=>["tab.new",{space,...(folder?{folder}:{}),name:"Codex",argv:["codex"]}];
+  assert.deepEqual(f.actions.pop(),expected(cwd));
+  const terminal=windows?"t2":"wsl/t2", moved=cwd+(windows?"\\docs":"/docs");
+  f.focus({space,terminal,cwd},{address:terminal,cwd,foreground:{cwd:moved}});
   f.key();
-  for (const action of f.actions)assert.deepEqual(action,["tab.new",{space,name:"Codex",argv:["codex"]}]);
-  assert.equal(f.actions.length,2);
+  assert.deepEqual(f.actions.pop(),expected(moved));
+  f.render();
+  assert.equal(f.rows.get("terminal").hint,moved);
+  for(const stale of [{space:"other",terminal,cwd},{space,terminal:windows?"wsl/t2":"t2",cwd},null]){
+    f.focus(stale);
+    f.click("codex");
+    assert.deepEqual(f.actions.pop(),expected(null));
+  }
 });
 
 for (const distro of ["","Ubuntu"]) test("agent uses home only when creating the first space ("+(distro||"Windows")+")",async ()=>{
