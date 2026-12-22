@@ -18,7 +18,7 @@
 | 모델 설정, 한도와 TPS 수집 | [역할별 모델](../src/bin/herdr-role-models), [한도](../src/bin/herdr-quota), [TPS](../src/bin/herdr-tps.cjs), [agy TPS](../src/bin/agy-tps.cjs) |
 | 공통 화면 | [도구 모음](../src/mods/shared/role-launcher/toolbar.js), [이어가기 창](../src/mods/shared/role-model-settings/takeover.js), [TPS 리포트](../src/mods/shared/tps-report/) |
 | Mermaid 패널 | [응답 감지](../src/bin/herdr-charts.cjs), [입력과 탭 연결](../src/bin/herdr-mermaid), [브라우저 렌더러](../src/bin/herdr-mermaid.cjs), [패널 화면](../src/mods/shared/mermaid-view/) |
-| 플랫폼별 화면과 레이아웃 | [macOS 모드](../src/mods/macos/)와 [레이아웃](../src/layouts/macos.json), [Windows 모드](../src/mods/windows/)와 [레이아웃](../src/layouts/windows.json) |
+| 플랫폼별 화면과 레이아웃 | [macOS 모드](../src/mods/macos/), [Windows 모드](../src/mods/windows/), [기본 화면에 커스텀 적용](../src/bin/desktop_ui.py) |
 | 설치·백업·복원 | [설치 진입점](../install.py), [Windows와 WSL 연결](../windows/setup.py) |
 | 커스텀 업데이트 | [배포 버전과 이력](../src/release.json), [조회와 설치](../src/bin/customs_update.py), [알림](../src/mods/common/update-client.js), [설정 탭](../src/mods/shared/role-model-settings/updates.js) |
 | 하네스 업데이트 | [실행 파일과 설치 방식 판별](../src/bin/harness_update.py), [하네스 탭](../src/mods/shared/role-model-settings/updates.js) |
@@ -30,7 +30,7 @@
 1. 데스크톱의 `role-launcher`가 현재 공간과 터미널 경로를 확인합니다. 모델 선택과 작업 이어가기 창은 `role-model-settings`가 엽니다.
 2. 실행기가 역할 템플릿의 명령과 본문을 읽습니다. `herdr-policy.cjs`가 CLI별 권한과 작업 폴더를 정합니다. 실행 권한을 변경할 때는 역할 프롬프트와 이 정책의 책임을 구분하세요.
 3. 메인에서 위임하면 `herdr-work.cjs`가 요청과 회신을 연결합니다. Codex 메인과 agy는 `herdr-relay.cjs`를 거쳐 호스트에 요청합니다. Codex 위임 대화는 전용 저장소를 사용합니다.
-4. 설치기는 공통 화면과 플랫폼별 파일을 조합합니다. 공통 버튼과 창을 고칠 때는 `shared`부터 확인하고, 터미널 선택과 실행 명령을 고칠 때는 두 데스크톱 구현을 확인하세요.
+4. 설치기와 업데이트 도구는 `desktop_ui.py`에서 설치된 본체의 `layouts/main.json`과 Windows 모드 사본을 조합합니다. 기본 화면 구조가 바뀌면 이 모듈의 확인 조건과 변환 코드를 함께 점검하세요. 개인 설정은 이전 생성본과 비교해 블록 ID별로 병합합니다. 자동 갱신은 로컬에서 화면만 처리하며 현재 커스텀 커밋과 WSL 백엔드를 변경하지 않습니다.
 
 ### 자동 기록의 대화 식별
 

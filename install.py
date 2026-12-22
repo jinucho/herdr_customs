@@ -5,13 +5,11 @@ import json
 import os
 from pathlib import Path
 import shlex
-import shutil
 import subprocess
 import sys
-import tempfile
 import re
-from datetime import datetime
-from src.bin import customs_update as updater
+from src.bin import customs_update as updater, desktop_ui
+from src.bin.customs_update import apply_files, restore_files, transaction_dir
 from src.roles import templates
 from src.roles.templates import split_template
 
@@ -34,35 +32,6 @@ def executable(name):
     raise ValueError(f"{name} 실행 파일을 찾을 수 없습니다. 설치 후 터미널에서 {name} 명령이 실행되는지 확인하세요.")
 
 
-def replace_managed(dest, temp=None):
-    """Windows needs the old file writable during replacement, including rollback."""
-    locked = os.name == "nt" and dest.exists() and not dest.stat().st_mode & 0o200
-    if locked:
-        dest.chmod(0o600)
-    try:
-        if temp is None:
-            dest.unlink(missing_ok=True)
-        else:
-            temp.replace(dest)
-    except BaseException:
-        if locked and dest.exists():
-            dest.chmod(0o400)
-        raise
-
-
-def atomic(dest, data, mode):
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as f:
-        temp = Path(f.name)
-    try:
-        temp.write_bytes(data)
-        temp.chmod(mode)
-        replace_managed(dest, temp)
-    finally:
-        if temp.exists():
-            replace_managed(temp)
-
-
 def install(source, dry_run, backend=False, transaction=None, commit=None, windows_mermaid=None, seed_config=None):
     if sys.version_info < (3, 11):
         raise ValueError("Python 3.11 이상이 필요합니다.")
@@ -70,7 +39,7 @@ def install(source, dry_run, backend=False, transaction=None, commit=None, windo
     bin_dir = home / ".local/bin"
     config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config").absolute()
     app = Path(os.environ.get("HERDR_APP_HOME") or config / "herdr-app").absolute()
-    if not backend and not (app / "mods/tabs/main.js").is_file():
+    if not backend and not (app / "layouts/main.json").is_file():
         raise ValueError(f"Herdr를 한 번 실행한 뒤 다시 시도하세요. 앱 설정 위치: {app}")
     tools = {key: executable(key) for key in (("claude", "codex", "node", "hc") if backend else ("claude", "codex", "node", "hc", "herdr-app"))}
     subprocess.run([tools["node"], "-e", "new (require('node:sqlite').DatabaseSync)(':memory:').close()"], check=True)
@@ -151,12 +120,6 @@ def install(source, dry_run, backend=False, transaction=None, commit=None, windo
         print(shlex.join(switch))
 
 
-def transaction_dir(token):
-    if not re.fullmatch("[0-9a-f]{32}", token):
-        raise ValueError("잘못된 설치 식별자입니다.")
-    return Path.home() / ".local/state/herdr-role-backups" / ("wsl-" + token)
-
-
 def restore_backend(token):
     """Undo only the files written by this Windows install, never a later user edit."""
     backup = transaction_dir(token)
@@ -174,73 +137,6 @@ def restore_backend(token):
     restore_files(list(originals), originals)
 
 
-def restore_files(completed, originals):
-    for dest in reversed(completed):
-        original = originals[dest]
-        if original:
-            source = Path(original)
-            atomic(Path(dest), source.read_bytes(), source.stat().st_mode & 0o777)
-        else:
-            replace_managed(Path(dest))
-
-
-def apply_files(files, dry_run, verify, transaction=None):
-    updates = {}
-    for dest, (data, mode) in files.items():
-        if dest.is_symlink() or (dest.exists() and not dest.is_file()):
-            raise ValueError(f"일반 파일이 아닌 대상이 있습니다: {dest}")
-        mask = 0o200 if os.name == "nt" else 0o777
-        if not dest.exists() or dest.read_bytes() != data or (dest.stat().st_mode ^ mode) & mask:
-            updates[dest] = (data, mode)
-    for dest in updates:
-        print(dest)
-    if dry_run:
-        print(f"미리보기 완료 · 변경 예정 {len(updates)}개")
-        return
-
-    backup = (transaction_dir(transaction) if transaction else
-              Path.home() / ".local/state/herdr-role-backups" / datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
-    originals = {}
-    completed = []
-    if updates:
-        backup.mkdir(parents=True, mode=0o700)
-        for i, dest in enumerate(updates):
-            original = None
-            if dest.exists():
-                original = backup / f"{i:02d}.bak"
-                shutil.copy2(dest, original)
-            originals[dest] = original
-        manifest = {str(p): str(v) if v else None for p, v in originals.items()}
-        (backup / "manifest.json").write_bytes(updater.encode(manifest))
-        if transaction:
-            after = {str(p): updater.digest(data) for p, (data, _) in updates.items()}
-            (backup / "after.json").write_bytes(updater.encode(after))
-        print("백업:", backup)
-    try:
-        for dest, (data, mode) in updates.items():
-            atomic(dest, data, mode)
-            completed.append(dest)
-        verify()
-    except (Exception, KeyboardInterrupt):
-        restore_files(completed, originals)
-        raise
-
-
-def merge_layout(local, base, incoming, role):
-    if incoming == base or local == incoming:
-        return local
-    if local == base:
-        return incoming
-    with tempfile.TemporaryDirectory() as tmp:
-        paths = [Path(tmp)/name for name in ("local", "base", "incoming")]
-        for path, content in zip(paths, (local,base,incoming)):
-            path.write_text(content, encoding="utf8")
-        result = subprocess.run(["git","merge-file","-p",*paths],capture_output=True)
-        if result.returncode:
-            raise ValueError(f"{role} 파일의 로컬 수정과 업데이트가 겹칩니다. 로컬 파일과 배포 소스를 병합한 후 다시 실행하세요.")
-        return result.stdout.decode("utf8")
-
-
 def add_desktop_ui(files, source, app, platform, markers):
     """Assemble the same installed mod paths from shared and platform-specific files."""
     root = source / "src/mods"
@@ -255,24 +151,16 @@ def add_desktop_ui(files, source, app, platform, markers):
         for name in names:
             files[app/"mods"/mod/name] = ((root/"shared"/mod/name).read_bytes(), 0o644)
     for mod in MODS[platform]:
+        if mod in desktop_ui.CLONES:
+            continue
         folder = root / ("shared" if mod in ("tps-report", "mermaid-view") else platform) / mod
         for name in ("main.js", "mod.json"):
             code = render(folder / name)
             files[app/"mods"/mod/name] = (code.encode("utf8"), 0o644)
     layout = app / "layouts/role-workspace.json"
-    manage_layout(files, layout, source / "src/layouts" / (platform+".json"))
+    files.update(desktop_ui.stage(app, platform, markers["APP"], updater.state_dir()))
+    desktop_ui.preflight(app, markers["APP"], files)
     return MODS[platform], not layout.exists()
-
-
-def manage_layout(files, target, source):
-    base = Path.home()/".local/state/herdr-customs/layouts"/target.name
-    incoming = source.read_text(encoding="utf8")
-    text = target.read_text(encoding="utf8") if target.exists() else incoming
-    if base.exists():
-        text = merge_layout(text, base.read_text(encoding="utf8"), incoming, target.name)
-    json.loads(text)
-    files[target] = (text.encode("utf8"), 0o644)
-    files[base] = (incoming.encode("utf8"), 0o600)
 
 
 if __name__ == "__main__":

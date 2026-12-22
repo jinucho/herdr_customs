@@ -52,7 +52,7 @@ def install_windows(source, distro, dry_run, apply_files, add_desktop_ui):
     local = Path(os.environ["LOCALAPPDATA"])
     roaming = Path(os.environ["APPDATA"])
     app = Path(os.getenv("HERDR_APP_HOME") or Path.home()/".config/herdr-app").absolute()
-    if not (app/"mods/tabs/main.js").is_file():
+    if not (app/"layouts/main.json").is_file():
         raise ValueError("먼저 Herdr 데스크톱 앱을 한 번 여세요.")
     if sys.version_info < (3, 11):
         raise ValueError("Python 3.11 이상이 필요합니다.")

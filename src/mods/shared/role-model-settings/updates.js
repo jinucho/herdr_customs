@@ -94,6 +94,13 @@ export function updatesDialog(view,t) {
       .child(h_flex().justify_between().text_size(11.5).text_color(t.muted)
         .child("최신  "+(next || "—")+"    ·    "+stamp(s.checked))
         .child(Object.entries(s.versions).map(([k,v])=>k+" "+v).join("   ·   "))));
+    if (s.desktopBase) {
+      const host=s.versions?.Herdr;
+      const pending=host && host!=="확인 불가" && host!==s.desktopBase;
+      status.child(div().text_color(s.desktopWarning?t.blocked:t.muted)
+        .child("화면 기준  ·  Herdr "+s.desktopBase+(pending?"   ·   지금 확인을 눌러 화면 갱신":"")));
+      if (s.desktopWarning) status.child(div().text_color(t.blocked).child(s.desktopWarning));
+    }
     if (issues.length) status.child(div().text_color(t.blocked).tooltip(issues.join(" · "))
       .child("확인 필요  ·  "+issues.slice(0,3).join(" · ")+(issues.length>3?" 외 "+(issues.length-3)+"건":"")));
     if (details.length) {

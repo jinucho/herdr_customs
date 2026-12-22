@@ -1,6 +1,10 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm"), fs = require("node:fs"), path = require("node:path");
+const script='from src.bin.desktop_ui import menu;from pathlib import Path;print(menu(Path("tests/fixtures/new-menu.js").read_text()))';
+const generated=require("node:child_process").execFileSync(process.platform==="win32"?"py":"python3",
+  ["-B","-c",script],{cwd:path.join(__dirname,".."),encoding:"utf8"})
+  .replace(/^import .*$/gm,"").replace("export default ","");
 
 function fixture(distro="Ubuntu") {
   const files = name => fs.readFileSync(path.join(__dirname,"../src/mods/windows",name),"utf8")
@@ -18,7 +22,7 @@ function fixture(distro="Ubuntu") {
     shared:k=>cache[k],setShared:(k,v)=>cache[k]=v,props:()=>({}),closeOverlay(){},
     run:(name,args)=>actions.push([name,JSON.parse(JSON.stringify(args))]),
     openOverlay:options=>actions.push(["worktree",options.props.space])};
-  const Menu=vm.runInNewContext(files("shell.js")+"\n"+files("wsl-home-menu/main.js")+"\nNewMenu",env);
+  const Menu=vm.runInNewContext(files("shell.js")+"\n"+generated+"\nNewMenu",env);
   const menu=new Menu();
   const cx={focus_handle:()=>({focus(){}}),notify(){},spawn:fn=>fn(cx)};
   menu.init({},cx);

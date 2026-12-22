@@ -1,6 +1,7 @@
 """Run from Windows PowerShell with the native Herdr prerequisites installed."""
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -17,8 +18,13 @@ class WindowsOnly(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="Herdr 단독 ") as tmp:
             home = Path(tmp)
             app = home/".config/herdr-app"
-            (app/"mods/tabs").mkdir(parents=True)
-            (app/"mods/tabs/main.js").touch()
+            original = Path(os.environ.get("HERDR_APP_HOME") or Path.home()/".config/herdr-app")
+            (app/"layouts").mkdir(parents=True)
+            shutil.copyfile(original/"layouts/main.json", app/"layouts/main.json")
+            for name in ("sheet-side","sheet-tabs","sheet-pane","spaces","tabs","new-menu",
+                         "agents","files","changes","workspace-chrome","workspace-status","pane"):
+                if (original/"mods"/name).is_dir():
+                    shutil.copytree(original/"mods"/name,app/"mods"/name)
             env = dict(os.environ, USERPROFILE=tmp, HOME=tmp, HERDR_APP_HOME=str(app),
                        XDG_CONFIG_HOME=str(home/".config"), PYTHONUTF8="1", NODE_NO_WARNINGS="1")
             def run(*args):

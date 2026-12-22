@@ -15,6 +15,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import install
+from host_fixture import host
 from src.bin import customs_update as update
 from windows import setup
 
@@ -29,8 +30,7 @@ class UpdateTest(unittest.TestCase):
         self.tools = self.home / ".local/bin"
         self.tools.mkdir(parents=True)
         self.app = self.home / ".config/herdr-app"
-        (self.app/"mods/tabs").mkdir(parents=True)
-        (self.app/"mods/tabs/main.js").touch()
+        host(self.app)
         env = patch.dict(os.environ, HOME=str(self.home), XDG_CONFIG_HOME=str(self.home/".config"),
                          HERDR_APP_HOME=str(self.app), PATH=str(self.tools)+os.pathsep+os.getenv("PATH"),
                          LOCALAPPDATA=str(self.home/"Local"), APPDATA=str(self.home/"AppData"))
@@ -167,7 +167,8 @@ class UpdateTest(unittest.TestCase):
             if not dry:
                 raise ValueError("desktop failed")
         with (patch.object(setup,"resolve",side_effect=lambda exe,*args:str(self.home/exe)),
-              patch.object(subprocess,"check_output",side_effect=paths), patch.object(subprocess,"run") as run):
+              patch.object(subprocess,"check_output",side_effect=paths),
+              patch.object(subprocess,"run",return_value=subprocess.CompletedProcess([],0,"0.1.21")) as run):
             with self.assertRaisesRegex(ValueError,"desktop failed"):
                 setup.install_windows(ROOT,"Ubuntu-24.04",False,apply,install.add_desktop_ui)
         steps = [c.args[0] for c in run.call_args_list if c.args[0][0]=="wsl.exe"]
@@ -190,6 +191,65 @@ class UpdateTest(unittest.TestCase):
         install.restore_backend(token)
         self.assertEqual(first.read_bytes(),b"before")
         self.assertFalse(second.exists())
+
+    def test_local_desktop_upgrade_and_conflict(self):
+        # Use the installed helper and a fake Herdr executable, no release download.
+        exe = self.tools/"herdr-app"
+        def desktop(build, fail=False):
+            exe.write_text(f'#!/bin/sh\nif [ "$1" = --version ]; then echo {build}; '
+                           f'elif [ "$(basename "$2")" = role-launcher ]; then exit {int(fail)}; fi\n')
+            exe.chmod(0o755)
+        desktop("0.1.15")
+        files = {}
+        for name in ("role-launcher","role-model-settings"):
+            files[self.app/"mods"/name/"main.js"]=(b"// role",0o644)
+        for name in ("wsl-home-menu","wsl-home-spaces"):
+            files[self.app/"mods"/name/"shell.js"]=(b"// shell",0o644)
+        files.update(install.desktop_ui.stage(self.app,"windows",exe,self.root))
+        update.add_release(files,ROOT,"windows",dict(desktop=str(exe)),self.app,commit="c"*40)
+        with contextlib.redirect_stdout(io.StringIO()):
+            install.apply_files(files,False,lambda:None)
+        path = self.app/"layouts/role-workspace.json"
+        path.write_text(path.read_text().replace('"px": 268','"px": 310'))
+        previous = path.read_bytes()
+        before = (self.root/"installed.json").read_bytes()
+        original = host(self.app,sheet=True)
+        original["options"]={"future":{"default":"on"}}
+        src = self.app/"layouts/main.json"
+        src.write_bytes(update.encode(original))
+        (self.app/"mods/sheet-tabs/sidebar.js").write_text("// added")
+        def auto():
+            with patch.object(update,"check",side_effect=ValueError("offline")):
+                return update.dispatch(self.root,"auto",[],100000)
+        desktop("0.1.21",fail=True)
+        self.assertIn("기존 화면 유지",auto()["desktopWarning"])
+        self.assertEqual(path.read_bytes(),previous)
+        self.assertEqual((self.root/"installed.json").read_bytes(),before)
+        self.assertFalse((self.app/"mods/wsl-home-tabs/sidebar.js").exists())
+        desktop("0.1.21")
+        state=auto()
+        self.assertEqual(state["desktopBase"],"0.1.21",state)
+        self.assertFalse(state["desktopWarning"])
+        self.assertEqual(update.read(src),original)
+        layout=update.read(path)
+        self.assertEqual(layout["options"],original["options"])
+        self.assertEqual(layout["children"][0]["size"]["px"],310)
+        self.assertEqual(path.read_text().count('"id": "role-launcher"'),1)
+        self.assertIn("wsl-home-menu",(self.app/"mods/wsl-home-tabs/main.js").read_text())
+        self.assertTrue((self.app/"mods/wsl-home-tabs/sidebar.js").read_text().endswith("// added"))
+        self.assertFalse(update.inspect_files(update.read(self.root/"installed.json")))
+        saved=path.stat().st_mtime_ns
+        auto()
+        self.assertEqual(path.stat().st_mtime_ns,saved)
+        desktop("0.1.22")
+        original["children"][0]["size"]["px"]=290
+        src.write_bytes(update.encode(original))
+        self.assertIn("개인 설정",auto()["desktopWarning"])
+        self.assertEqual(update.read(path),layout)
+        (self.app/"mods/sheet-tabs/main.js").write_text("// removed menu")
+        self.assertIn("새 탭",auto()["desktopWarning"])
+        self.assertEqual(update.read(path),layout)
+        self.assertEqual(update.read(self.root/"installed.json")["desktop_base"],"0.1.21")
 
     def test_staged_upgrade_and_rollback(self):
         repo = self.folder/"source"

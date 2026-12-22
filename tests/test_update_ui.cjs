@@ -63,8 +63,24 @@ function setup(platform,standalone=false) {
     assert.ok(b,id);
     if (!b.disabled) b.on_click({},cx);
   };
-  return {cx,launcher,settings,events,timers,notifications,buttons,click,send:name=>command(name),state,store};
+  return {cx,launcher,settings,events,timers,notifications,buttons,click,send:name=>command(name),state,store,
+    check:()=>api.requestUpdate("check")};
 }
+
+test("desktop conflict warns once, then clears after recovery",async()=>{
+  const {check,state,notifications}=setup("windows");
+  state.desktopBase="0.1.21";
+  state.desktopWarning="기존 화면 유지";
+  await check();
+  await check();
+  assert.equal(notifications.length,1);
+  assert.equal(notifications[0].action.name,"role-launcher.updates");
+  state.desktopWarning="";
+  await check();
+  state.desktopWarning="기존 화면 유지";
+  await check();
+  assert.equal(notifications.length,2);
+});
 
 test("Windows alone runs model, quota, TPS and harness requests locally",async()=>{
   const {launcher,settings,events,cx,send,store}=setup("windows",true);

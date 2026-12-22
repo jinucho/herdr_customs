@@ -11,6 +11,14 @@ export async function requestUpdate(action, ...args) {
   if (action==="harnesses") return state;
   const badge = state.badge ? state.latest.version : "";
   if (updateBadge() !== badge) setShared(KEY, badge);
+  if (action==="auto" || action==="check") {
+    const warning=state.desktopWarning || "", key=KEY+".desktop-warning";
+    if ((shared(key) || "")!==warning) {
+      setShared(key,warning);
+      if (warning && state.alerts) notify({title:"Herdr 화면 갱신 보류",body:warning,
+        level:"error",action:{name:"role-launcher.updates"}});
+    }
+  }
   if (state.alert) notify({
     title:"Herdr Customs "+badge+" 업데이트",
     body:"새 버전이 있습니다. 클릭하면 변경 사항을 볼 수 있습니다.",

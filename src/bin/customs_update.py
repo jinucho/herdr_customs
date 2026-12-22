@@ -1,5 +1,6 @@
 """Herdr Customs desktop updater. Checking a tag never runs its installer."""
 import argparse
+from datetime import datetime
 from contextlib import contextmanager, ExitStack
 import difflib
 import hashlib
@@ -41,6 +42,95 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def replace_managed(dest, temp=None):
+    """Windows needs the old file writable during replacement, including rollback."""
+    locked = os.name == "nt" and dest.exists() and not dest.stat().st_mode & 0o200
+    if locked:
+        dest.chmod(0o600)
+    try:
+        if temp is None:
+            dest.unlink(missing_ok=True)
+        else:
+            temp.replace(dest)
+    except BaseException:
+        if locked and dest.exists():
+            dest.chmod(0o400)
+        raise
+
+
+def atomic(dest, data, mode):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as f:
+        temp = Path(f.name)
+    try:
+        temp.write_bytes(data)
+        temp.chmod(mode)
+        replace_managed(dest, temp)
+    finally:
+        if temp.exists():
+            replace_managed(temp)
+
+
+def transaction_dir(token):
+    if not re.fullmatch("[0-9a-f]{32}", token):
+        raise ValueError("잘못된 설치 식별자입니다.")
+    return Path.home() / ".local/state/herdr-role-backups" / ("wsl-" + token)
+
+
+def restore_files(completed, originals):
+    for dest in reversed(completed):
+        original = originals[dest]
+        if original:
+            source = Path(original)
+            atomic(Path(dest), source.read_bytes(), source.stat().st_mode & 0o777)
+        else:
+            replace_managed(Path(dest))
+
+
+def apply_files(files, dry_run, verify, transaction=None, *, quiet=False):
+    updates = {}
+    for dest, (data, mode) in files.items():
+        if dest.is_symlink() or (dest.exists() and not dest.is_file()):
+            raise ValueError(f"일반 파일이 아닌 대상이 있습니다: {dest}")
+        mask = 0o200 if os.name == "nt" else 0o777
+        if not dest.exists() or dest.read_bytes() != data or (dest.stat().st_mode ^ mode) & mask:
+            updates[dest] = (data, mode)
+    if not quiet:
+        for dest in updates:
+            print(dest)
+    if dry_run:
+        print(f"미리보기 완료 · 변경 예정 {len(updates)}개")
+        return
+
+    backup = (transaction_dir(transaction) if transaction else
+              Path.home() / ".local/state/herdr-role-backups" / datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
+    originals = {}
+    completed = []
+    if updates:
+        backup.mkdir(parents=True, mode=0o700)
+        for i, dest in enumerate(updates):
+            original = None
+            if dest.exists():
+                original = backup / f"{i:02d}.bak"
+                shutil.copy2(dest, original)
+            originals[dest] = original
+        manifest = {str(p): str(v) if v else None for p, v in originals.items()}
+        (backup / "manifest.json").write_bytes(encode(manifest))
+        if transaction:
+            after = {str(p): digest(data) for p, (data, _) in updates.items()}
+            (backup / "after.json").write_bytes(encode(after))
+        if not quiet:
+            print("백업:", backup)
+    try:
+        for dest, (data, mode) in updates.items():
+            atomic(dest, data, mode)
+            completed.append(dest)
+        verify()
+    except (Exception, KeyboardInterrupt):
+        restore_files(completed, originals)
+        raise
+
+
 def version(tag):
     match = TAG.fullmatch(tag)
     if not match:
@@ -70,6 +160,11 @@ def add_release(files, source, platform, tools, app=None, distro=None, commit=No
     else:
         files[root / "customs_update.py"] = ((source / "src/bin/customs_update.py").read_bytes(), 0o600)
         files[root / "harness_update.py"] = ((source / "src/bin/harness_update.py").read_bytes(), 0o600)
+        files[root / "desktop_ui.py"] = ((source / "src/bin/desktop_ui.py").read_bytes(), 0o600)
+        base = root/"layouts/role-workspace.json"
+        if base in files:
+            info["desktop_base"] = json.loads(files[base][0])["cloned_from"]["version"]
+            info["base_digest"] = digest(files[base][0])
         info.update(app=str(app), distro=distro, tools=dict(tools, git=shutil.which("git") or "git"),
                     config=os.getenv("XDG_CONFIG_HOME", ""))
         # Rollback reinstalls code, not a different host's role settings.
@@ -366,6 +461,8 @@ def snapshot(info, state, now, automatic=False):
     meta = state.get("release") if newer else info
     delay = max(1, min(INTERVAL, INTERVAL - (now - state.get("attempt", now)))) if auto else INTERVAL
     return dict(current=identity(info), latest=latest, previous=info.get("previous"), delay=delay,
+                desktopBase=info.get("desktop_base"), desktopWarning=state.get("desktopWarning","")
+                if state.get("desktopBuild")==identity(info) else "",
                 platform=info["platform"], distro=info.get("distro"), backend=diag.get("backend"),
                 issues=diag.get("issues", []), details=diag.get("details", []), reviews=diag.get("reviews", []),
                 versions=diag.get("versions", {}), conflicts=diag.get("conflicts", []),
@@ -493,6 +590,55 @@ def run(action, args):
         return snapshot(read(root / "installed.json"), read(root / "updates.json", {}), now)
 
 
+def sync_desktop(info, root):
+    """Refresh only the desktop overlay, under the same lock as release installs."""
+    helper = root/"desktop_ui.py"
+    if helper.is_symlink() or digest(helper.read_bytes()) != info["files"].get(str(helper)):
+        raise ValueError("화면 갱신 도구를 복구하세요.")
+    ui = runpy.run_path(str(helper))
+    app = Path(info["app"])
+    platform = info["platform"]
+    exe = info["tools"]["desktop" if platform == "windows" else "herdr-app"]
+    build = ui["version"](exe)
+    if build == info["desktop_base"]:
+        return info
+    base = root/"layouts/role-workspace.json"
+    target = app/"layouts/role-workspace.json"
+    if base.is_symlink() or digest(base.read_bytes()) != info["base_digest"]:
+        raise ValueError("기존 레이아웃 비교 원본이 변경되었습니다.")
+    previous = target.read_bytes()
+    files = ui["stage"](app, platform, exe, root, build)
+    protected = set(info["protected"])
+    for name in protected:
+        path = Path(name)
+        if path.parent.parent == app/"mods" and path.parent.name in ui["CLONES"]:
+            if path.is_symlink() or digest(path.read_bytes()) != info["files"][name] or path.stat().st_mode & 0o222:
+                raise ValueError("개인 변경 확인 필요 · "+path.parent.name+"/"+path.name)
+    originals = json.loads(zlib.decompress((root/"originals.zlib").read_bytes()))
+    updated = dict(info, files=dict(info["files"]), desktop_base=build, base_digest=digest(files[base][0]))
+    for path, (data, _) in files.items():
+        if path in (target, base):
+            continue
+        if str(path) not in protected and path.exists():
+            raise ValueError("같은 이름의 파일이 있습니다 · "+path.name)
+        protected.add(str(path))
+        updated["files"][str(path)] = digest(data)
+        originals[digest(data)] = data.decode("utf8")
+    updated["protected"] = sorted(protected)
+    keep = set(updated["files"].values())
+    files[root/"originals.zlib"] = (zlib.compress(encode({k:v for k,v in originals.items() if k in keep})), 0o600)
+    files[root/"installed.json"] = (encode(updated), 0o600)
+    ui["preflight"](app, exe, files)
+    if previous != target.read_bytes() or read(root/"installed.json") != info:
+        raise ValueError("설치 상태가 변경되었습니다. 다시 확인하세요.")
+    def verify():
+        for mod in ui["CLONES"] if platform == "windows" else ():
+            ui["verify"](exe, app/"mods"/mod)
+        ui["verify"](exe, app/"mods/role-launcher")
+    apply_files(files, False, verify, quiet=True)
+    return updated
+
+
 def dispatch(root, action, args, now):
     info = read(root / "installed.json")
     state = read(root / "updates.json", {})
@@ -502,6 +648,16 @@ def dispatch(root, action, args, now):
         state.pop("job")
         state["error"] = "업데이트가 중단되었습니다. 설치 상태를 확인하세요."
     if action in ("auto", "check"):
+        if info.get("desktop_base") and (action=="check" or state.get("auto", True)):
+            state["desktopBuild"] = identity(info)
+            try:
+                before = info["desktop_base"]
+                info = sync_desktop(info, root)
+                state.pop("desktopWarning", None)
+                if before != info["desktop_base"]:
+                    state.pop("diagnosis", None)
+            except (OSError, ValueError, subprocess.SubprocessError, zlib.error) as error:
+                state["desktopWarning"] = "기존 화면 유지 · "+str(error)[:180]
         elapsed = now - state.get("attempt", 0)
         if action == "check" or (state.get("auto", True) and not 0 <= elapsed < INTERVAL):
             state["attempt"] = now
