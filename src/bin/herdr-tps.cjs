@@ -14,7 +14,8 @@ function dirs(dir) {
   catch (e) { if (e.code === "ENOENT") return []; throw e; }
 }
 
-function sources() {
+const names = {codex:"Codex",claude:"Claude Code",agy:"agy"};
+function sources(ids) {
   const files = [];
   function add(full, provider, agentId) {
     const stat = fs.statSync(full, {throwIfNoEntry:false});
@@ -41,10 +42,12 @@ function sources() {
       }
     }
   }
-  visit(path.join(process.env.CLAUDE_CONFIG_DIR || path.join(home,".claude"),"projects"),1,"Claude Code");
+  if (ids.includes("claude")) visit(path.join(process.env.CLAUDE_CONFIG_DIR || path.join(home,".claude"),"projects"),1,"Claude Code");
   const current=process.env.CODEX_HOME || path.join(home,".codex");
   const main=path.basename(current)==="herdr-delegated" ? path.dirname(current) : current;
-  for(const root of [main,path.join(main,"herdr-delegated")]) visit(path.join(root,"sessions"),3,"Codex");
+  if (ids.includes("codex")) {
+    for(const root of [main,path.join(main,"herdr-delegated")]) visit(path.join(root,"sessions"),3,"Codex");
+  }
   return files.sort((a,b)=>b.mtime-a.mtime);
 }
 
@@ -145,6 +148,9 @@ async function consume(file, start, limit, state, save) {
 }
 
 async function report() {
+  const args=process.argv.slice(2);
+  const ids=args.length===0 ? Object.keys(names) : args[0]==="--only" && args.length===2 ? args[1].split(",") : [];
+  if (!ids.length || ids.some(id=>!Object.hasOwn(names,id))) throw Error("Expected --only codex,claude,agy");
   const root = process.platform === "win32" ? path.join(process.env.LOCALAPPDATA,"Herdr","tps") : path.join(home,".local/share/herdr/tps");
   fs.mkdirSync(root,{recursive:true,mode:0o700});
   const db = new DatabaseSync(path.join(root,"turns.sqlite3"));
@@ -160,7 +166,7 @@ async function report() {
     const checkpoint = db.prepare("INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?)");
     const get = db.prepare("SELECT * FROM checkpoints WHERE file=?");
     let budget = 64*1024*1024;
-    for (const file of sources()) {
+    for (const file of sources(ids)) {
       const key = hash(file.full);
       if (budget <= 0) { backlog = true; break; }
       db.exec("BEGIN IMMEDIATE");
@@ -191,21 +197,22 @@ async function report() {
       } catch (e) { db.exec("ROLLBACK"); if (e.code !== "ENOENT") throw e; }
     }
     const since = Date.now()-WEEK;
-    require("./agy-tps.cjs").collectAgy(db,home,since);
-    return {...statistics(db,since),backlog};
+    if (ids.includes("agy")) require("./agy-tps.cjs").collectAgy(db,home,since);
+    return {...statistics(db,since,ids.map(id=>names[id])),backlog};
   } finally { db.close(); }
 }
 if (require.main === module) report().then(r=>console.log(JSON.stringify(r))).catch(e=>{console.error(e.message);process.exitCode=1;});
-function statistics(db,since) {
+function statistics(db,since,providers=Object.values(names)) {
+  const where = `ended>=? AND provider IN (${providers.map(()=>"?").join(",")})`;
   // Limit after grouping. A less frequently used model can be absent from
   // the last 100 turns of its CLI while still having a full week of data.
   const rows=db.prepare(`SELECT provider,ended,model,tokens,ms,subagent,position FROM (
     SELECT provider,ended,model,tokens,ms,id LIKE 'sub:%' AS subagent,
       ROW_NUMBER() OVER (PARTITION BY provider ORDER BY ended DESC,id) AS position,
       ROW_NUMBER() OVER (PARTITION BY provider,model ORDER BY ended DESC,id) AS model_position
-    FROM turns WHERE ended>=?) WHERE model_position<=100 ORDER BY ended DESC`).all(since);
+    FROM turns WHERE ${where}) WHERE model_position<=100 ORDER BY ended DESC`).all(since,...providers);
   const totals=db.prepare(`SELECT provider,model,COUNT(*) AS n,SUM(tokens) AS tokens,SUM(ms) AS ms
-    FROM turns WHERE ended>=? GROUP BY provider,model ORDER BY provider,MAX(ended) DESC`).all(since);
+    FROM turns WHERE ${where} GROUP BY provider,model ORDER BY provider,MAX(ended) DESC`).all(since,...providers);
   return {rows,totals};
 }
 module.exports = {codex,claude,consume,statistics};

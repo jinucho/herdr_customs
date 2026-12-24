@@ -1,4 +1,5 @@
 import { watchUpdates, updateBadge } from "./update-client.js";
+import { enabledHarnesses, modelArgs } from "./harnesses.js";
 import { View } from "gpui-kit";
 import { quotaInfo, refreshHostQuota, renderToolbar, openQuotaLogin } from "./toolbar.js";
 import { spaces, focused, terminals, exec, nextCommand, notify, openOverlay, shared, setShared } from "herdr";
@@ -44,7 +45,7 @@ export default class RoleLauncher extends View {
     }
     cx.spawn(async cx => {
       try {
-        const r = await exec(MODEL_TOOL, ["list"], {timeout:10000});
+        const r = await exec(MODEL_TOOL, modelArgs("list"), {timeout:10000});
         if(r.code === 0) setShared("role-launcher.models", JSON.parse(r.stdout));
       } catch (_) { /* Settings provides a retry on startup failure. */ }
       cx.notify();
@@ -53,6 +54,11 @@ export default class RoleLauncher extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const name = await nextCommand();
+        if (name==="harness-enabled") {
+          this.refreshQuota(cx);
+          this.refreshTps(cx);
+          continue;
+        }
         if (name==="session-menu" || name==="quota-menu") {
           this.menu=this.menu===name ? null : name;
           cx.notify();
@@ -101,15 +107,20 @@ export default class RoleLauncher extends View {
   refreshTps(cx) {
     if (this.readingTps) return;
     this.readingTps = true;
+    const ids=enabledHarnesses().join(",");
     cx.spawn(async cx => {
       const key = "herdr.turn-tps.Mac";
       try {
-        const result = await exec(TPS_RUNNER, [], { timeout:45000 });
+        const result = await exec(TPS_RUNNER, ["--only",ids], { timeout:45000 });
         if (result.code !== 0) throw Error("수집 실패");
         setShared(key, {...JSON.parse(result.stdout), at:Date.now(), error:false});
       } catch (_) {
         setShared(key, {...(shared(key) || {}), error:true});
-      } finally { this.readingTps = false; cx.notify(); }
+      } finally {
+        this.readingTps = false;
+        if (ids!==enabledHarnesses().join(",")) this.refreshTps(cx);
+        cx.notify();
+      }
     });
   }
   refreshQuota(cx) {

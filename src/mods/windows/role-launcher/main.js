@@ -1,4 +1,5 @@
 import { watchUpdates, updateBadge } from "./update-client.js";
+import { enabledHarnesses, modelArgs } from "./harnesses.js";
 import { View } from "gpui-kit";
 import { quotaInfo, refreshHostQuota, renderToolbar, openQuotaLogin } from "./toolbar.js";
 import { spaces, focused, terminals, machines, exec, nextCommand, notify, openOverlay, shared, setShared, checking } from "herdr";
@@ -55,8 +56,8 @@ export default class RoleLauncher extends View {
     cx.spawn(async cx => {
       try {
         const r = "@DISTRO@"
-          ? await exec(MODEL_TOOL, ["list"], {on:"wsl",timeout:10000})
-          : await exec("@PYTHON@", ["-B","-X","utf8","@APP_HOME@\\herdr-role-models","list"], {timeout:10000});
+          ? await exec(MODEL_TOOL, modelArgs("list"), {on:"wsl",timeout:10000})
+          : await exec("@PYTHON@", ["-B","-X","utf8","@APP_HOME@\\herdr-role-models",...modelArgs("list")], {timeout:10000});
         if(r.code === 0) setShared("role-launcher.models", JSON.parse(r.stdout));
       } catch (_) { /* Settings provides a retry if WSL is not connected yet. */ }
       cx.notify();
@@ -65,6 +66,11 @@ export default class RoleLauncher extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const name = await nextCommand();
+        if (name==="harness-enabled") {
+          this.refreshQuota(cx);
+          this.refreshTps(cx);
+          continue;
+        }
         if (name==="session-menu" || name==="quota-menu") {
           this.menu=this.menu===name ? null : name;
           cx.notify();
@@ -112,14 +118,15 @@ export default class RoleLauncher extends View {
   refreshTps(cx) {
     if (this.readingTps) return;
     this.readingTps = true;
+    const ids=enabledHarnesses().join(",");
     cx.spawn(async cx => {
       try {
         await Promise.all(HOSTS.map(async host => {
           const key = "herdr.turn-tps." + host;
           try {
             const result = host === "Windows"
-              ? await exec(WIN_NODE, ["@APP_HOME@\\herdr-tps.cjs"], {timeout:45000})
-              : await exec("@WSL_NODE@", ["@WSL_TPS@"], {on:"wsl",timeout:45000});
+              ? await exec(WIN_NODE, ["@APP_HOME@\\herdr-tps.cjs","--only",ids], {timeout:45000})
+              : await exec("@WSL_NODE@", ["@WSL_TPS@","--only",ids], {on:"wsl",timeout:45000});
             if (result.code !== 0) throw Error("수집 실패");
             const data = JSON.parse(result.stdout);
             setShared(key, {...data, at:Date.now(), error:false});
@@ -127,7 +134,11 @@ export default class RoleLauncher extends View {
             setShared(key, {...(shared(key) || {}), error:true});
           }
         }));
-      } finally { this.readingTps = false; cx.notify(); }
+      } finally {
+        this.readingTps = false;
+        if (ids!==enabledHarnesses().join(",")) this.refreshTps(cx);
+        cx.notify();
+      }
     });
   }
 

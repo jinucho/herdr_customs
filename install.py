@@ -76,7 +76,7 @@ def install(source, dry_run, backend=False, transaction=None, commit=None, windo
     tps = home / ".local/share/herdr/tps/bin"
     add(tps / "herdr-tps.cjs", (source / "src/bin/herdr-tps.cjs").read_text(encoding="utf8"))
     add(tps / "agy-tps.cjs", (source / "src/bin/agy-tps.cjs").read_text(encoding="utf8"))
-    add(tps / "collect", "#!/bin/sh\nexec " + shlex.join([tools["node"], str(tps/"herdr-tps.cjs")]) + "\n", 0o755)
+    add(tps / "collect", "#!/bin/sh\nexec " + shlex.join([tools["node"], str(tps/"herdr-tps.cjs")]) + ' "$@"\n', 0o755)
     extras = templates.stage(files, source, config, updater.state_dir(), tools, executable, fresh, seed_config)
 
     mods = ()
@@ -146,6 +146,8 @@ def add_desktop_ui(files, source, app, platform, markers):
         return re.sub(r"@([A-Z_]+)@", lambda m: json.dumps(markers[m[1]], ensure_ascii=False)[1:-1], code)
 
     client = render(root / "common/update-client.js")
+    for mod in ("role-launcher", "role-model-settings", "tps-report"):
+        files[app/"mods"/mod/"harnesses.js"] = ((root/"common/harnesses.js").read_bytes(), 0o644)
     for mod, names in SHARED_UI.items():
         files[app/"mods"/mod/"update-client.js"] = (client.encode("utf8"), 0o644)
         for name in names:

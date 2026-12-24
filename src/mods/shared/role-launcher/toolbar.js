@@ -2,6 +2,7 @@
 import { div, svg } from "gpui-kit";
 import { Button, Popover, h_flex, v_flex } from "gpui-base";
 import { theme, settings, openOverlay, exec, notify } from "herdr";
+import { enabledHarnesses } from "./harnesses.js";
 
 const glyphs = {main:"plus", code:"terminal", planner:"square-pen", architect:"layers", reviewer:"circle-check"};
 const icon = (name, size, color) => svg("mods/workspace-chrome/"+name+".svg").size(size).flex_none().text_color(color);
@@ -14,10 +15,15 @@ export function density(width) {
   return {models:width>=900, modelWidth, quotas, icons:width<600, fold:width<310};
 }
 
+function quotaNames() {
+  const ids=enabledHarnesses();
+  return ["Claude","Codex","agy"].filter(name=>ids.includes(name.toLowerCase()));
+}
+
 export function refreshHostQuota(view,cx,host,read) {
   view.readingQuota ??= new Set();
   const quota=view.quota[host] ??= {};
-  for(const name of ["Claude","Codex","agy"]) {
+  for(const name of quotaNames()) {
     const key=host+"."+name;
     if(view.readingQuota.has(key))continue;
     view.readingQuota.add(key);
@@ -174,7 +180,7 @@ function usageMenu(view,rows,t) {
 export function renderToolbar(view,roles,target,update="") {
   const t=theme(), disabled=Boolean(view.pending || target.error);
   const mode=density((view.width ?? 800)/(settings().zoom || 1));
-  const rows=["Claude","Codex","agy"].map(name=>view.quotaInfo(name));
+  const rows=quotaNames().map(name=>view.quotaInfo(name));
   const primary=roleControl(view,roles[0],target,mode,t,disabled);
   const arrow=control("main-resume-trigger",t).w(29).px(0).rounded_l(0).disabled(disabled)
     .accessibility_label("메인 세션 옵션").tooltip("이번만 모델 선택 · 메인 작업 이어가기 · 대화만 재개 (Resume)")

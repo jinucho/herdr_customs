@@ -76,14 +76,14 @@ def parse(text):
     return lines, end, command, argv, argv.index(flag) + 1
 
 
-def snapshot(texts):
+def snapshot(texts, skip_claude_cache=False):
     rows = []
     for role, text in texts.items():
         _, _, _, argv, index = parse(text)
         model, effort, _ = reasoning.unpack(argv, argv[index])
         rows.append({'id': role, 'label': ROLES[role], 'model': model, 'effort': effort, 'display': display(model),
                      'provider': {'claude':'Claude Code','codex':'Codex','agy':'agy'}[provider_name(argv[0])]})
-    return {'revision': revision(texts), 'roles': rows, 'claudeEfforts': reasoning.claude_levels()}
+    return {'revision': revision(texts), 'roles': rows, 'claudeEfforts': {} if skip_claude_cache else reasoning.claude_levels()}
 
 
 def rewritten(role, text, model, effort=None, catalog=None):
@@ -132,7 +132,7 @@ def rewritten(role, text, model, effort=None, catalog=None):
     return '\n'.join(lines) + '\n'
 
 
-def save(payload):
+def save(payload, skip_claude_cache=False):
     models = payload.get('models', {})
     if set(models) != set(ROLES):
         raise ValueError('다섯 역할의 모델을 모두 지정하세요.')
@@ -151,7 +151,7 @@ def save(payload):
                                  efforts[role] if efforts else None, catalog) for role in ROLES}
         changed = [role for role in ROLES if before[role] != after[role]]
         if not changed:
-            return snapshot(before)
+            return snapshot(before, skip_claude_cache)
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
         backup = ROOT / 'template-backups' / ('models-' + stamp)
         backup.mkdir(parents=True)
@@ -169,13 +169,14 @@ def save(payload):
             for role in committed:
                 (ROOT / 'templates' / f'{role}.md').write_text(before[role], encoding='utf-8')
             raise
-        return snapshot(after)
+        return snapshot(after, skip_claude_cache)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['list', 'save', 'agy-models', 'preview'])
     parser.add_argument('--payload')
+    parser.add_argument('--skip-claude-cache', action='store_true')
     parser.add_argument('--model')
     parser.add_argument('--effort', default='default')
     args = parser.parse_args()
@@ -187,7 +188,8 @@ def main():
     if args.action == 'agy-models':
         print(json.dumps(herdr_agy.models(), ensure_ascii=False))
         return
-    result = snapshot(read_templates()) if args.action == 'list' else save(json.loads(args.payload))
+    result = (snapshot(read_templates(), args.skip_claude_cache) if args.action == 'list'
+              else save(json.loads(args.payload), args.skip_claude_cache))
     print(json.dumps(result, ensure_ascii=False))
 
 

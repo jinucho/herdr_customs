@@ -28,8 +28,9 @@ function setup(platform,standalone=false) {
     spaces:()=>[{id:"s1",active:true,machine:standalone?null:"wsl"}],focused:()=>({space:"s1"}),
     quotaInfo:(name,host)=>host,
     theme:()=>({}),checking:()=>false,shared:key=>store.get(key),setShared:(key,val)=>store.set(key,val),
+    run:name=>events.push({name,args:[]}),
     notify:data=>notifications.push(data),openOverlay:o=>{overlay=o;},props:()=>overlay?.props,
-    localStorage:{getItem:()=>null},nextCommand:()=>new Promise(resolve=>{command=resolve;}),
+    localStorage:{getItem:()=>null,setItem(){}},nextCommand:()=>new Promise(resolve=>{command=resolve;}),
     exec:async(exe,args,opts)=>{
       if(args[0]==="list") return {code:1};
       events.push({exe,args,opts});
@@ -51,6 +52,7 @@ function setup(platform,standalone=false) {
       .replace(/^import .*$/gm,"").replace("export default class","const Mod=class").replace(/^export /gm,"");
     return vm.runInNewContext(source+"\n;({"+exports+"})",{...api});
   }
+  Object.assign(api,load("common/harnesses.js","enabledHarnesses,harnessNames,toggleHarness,modelEnabled,modelArgs,readSelectedModels"));
   Object.assign(api,load("shared/role-launcher/toolbar.js","refreshHostQuota"));
   Object.assign(api,load("common/update-client.js","watchUpdates,updateBadge,requestUpdate"));
   Object.assign(api,load("shared/role-model-settings/updates.js","refreshUpdate,settingsTabs,updatesDialog,refreshHarnesses,harnessDialog"));
@@ -107,6 +109,47 @@ test("all three quota labels follow the selected Windows or WSL account",()=>{
 });
 
 for (const platform of ["macos","windows"]) {
+  test(platform+" forwards the selected harnesses to each collector",async()=>{
+    const {launcher,cx,events,store}=setup(platform);
+    store.set("herdr.customs.harnesses",["agy","codex"]);
+    delete launcher.refreshTps;
+    delete launcher.refreshQuota;
+    launcher.init({},cx);
+    await tick();
+    const calls=events.filter(e=>e.args.includes("--only"));
+    for(const on of platform==="macos"?[undefined]:[undefined,"wsl"]) {
+      assert.deepEqual(calls.filter(e=>e.opts.on===on).map(e=>e.args.at(-1)).sort(),["Codex","agy","codex,agy"]);
+    }
+  });
+  test(platform+" persists one selection for version checks, model queries and the temporary picker",async()=>{
+    const {settings,cx,events,click,buttons,send,store}=setup(platform);
+    settings.init({},cx);
+    send("harnesses");await tick();
+    click("harness-use-claude");
+    click("harness-use-agy");
+    click("harness-use-codex");
+    assert.deepEqual(Array.from(store.get("herdr.customs.harnesses")),["codex"]);
+    assert.equal(buttons.get("harness-use-codex").disabled,true);
+    assert.ok(!buttons.has("harness-claude"));
+    events.length=0;
+    click("harness-scan");await tick();
+    assert.deepEqual(events.map(e=>e.args.at(-1)),["codex"]);
+    settings.agy=[{id:"gemini-3-neon-high",label:"Neon"}];
+    const calls=[];
+    for (const name of ["Claude","Codex","Agy"]) settings["read"+name]=async()=>{calls.push(name);return name;};
+    settings.refresh(cx);await tick();
+    assert.deepEqual(calls,["Codex"]);
+    assert.deepEqual(Array.from(settings.options("main"),r=>r.provider),["Codex","Codex","Codex"]);
+    settings.mode="once"; settings.snapshot={roles:[]};
+    settings.models.main="claude-opus-5-5";
+    assert.equal(settings.options("effort-main").length,0);
+    settings.submitPick=()=>assert.fail("hidden model launched");
+    settings.save(cx);assert.match(settings.error,/모델/);
+    settings.mode=null;
+    click("harness-use-agy");await tick();
+    assert.equal(settings.options("main").at(-1).id,"gemini-3-neon");
+    assert.ok(events.some(e=>e.name==="role-launcher.harness-enabled"));
+  });
   test(platform+" keeps one button per CLI and scopes each action to one selected host",async()=>{
     const {settings,launcher,cx,events,click,send,buttons}=setup(platform);
     launcher.init({},cx);

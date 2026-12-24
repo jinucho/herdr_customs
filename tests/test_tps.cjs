@@ -4,7 +4,27 @@ const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
 const {DatabaseSync}=require("node:sqlite");
 const {statistics}=require("../src/bin/herdr-tps.cjs");
 
-function sample(host) {
+test("a single-harness scan never opens the other transcript folders",t=>{
+  const {execFileSync}=require("node:child_process");
+  const root=fs.mkdtempSync(path.join(require("node:os").tmpdir(),"herdr-tps-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  for(const id of ["codex","agy","claude"]) {
+    const home=path.join(root,id);
+    const folders={codex:".codex/sessions",claude:".claude/projects",agy:".gemini/antigravity-cli/brain"};
+    for(const [provider,folder] of Object.entries(folders)) {
+      if (provider===id) continue;
+      const target=path.join(home,folder);
+      fs.mkdirSync(path.dirname(target),{recursive:true});
+      fs.writeFileSync(target,"not a directory"); // readdir must fail if the filter is ignored.
+    }
+    const env={...process.env,HOME:home,USERPROFILE:home,LOCALAPPDATA:home,
+      CLAUDE_CONFIG_DIR:path.join(home,".claude"),CODEX_HOME:path.join(home,".codex")};
+    const output=execFileSync(process.execPath,[require.resolve("../src/bin/herdr-tps.cjs"),"--only",id],{env});
+    assert.deepEqual(JSON.parse(output),{rows:[],totals:[],backlog:false});
+  }
+});
+
+function sample(host,providers) {
   const db=new DatabaseSync(":memory:");
   db.exec("CREATE TABLE turns(id TEXT PRIMARY KEY,provider TEXT,ended INTEGER,model TEXT,tokens INTEGER,ms INTEGER)");
   const put=db.prepare("INSERT INTO turns VALUES(?,?,?,?,?,?)");
@@ -13,9 +33,16 @@ function sample(host) {
     put.run(provider+"rare",provider,4,provider+" A",host==="Windows"?12:30,host==="Windows"?1000:2000);
     for(let i=0;i<123;i++)put.run(provider+i,provider,10+i,provider+" B",10,1000);
   }
-  const data=statistics(db,3);db.close();
+  const data=statistics(db,3,providers);db.close();
   return {...data,at:Date.now()};
 }
+
+test("statistics exclude stored rows and totals for disabled providers",()=>{
+  const data=sample("Mac",["Claude Code"]);
+  assert.equal(data.rows.length,101);
+  assert.equal(data.totals.length,2);
+  assert.ok([...data.rows,...data.totals].every(r=>r.provider==="Claude Code"));
+});
 
 test("model selection has its own recent 100 turns and uncapped seven-day totals",()=>{
   const data=sample("Windows");
@@ -42,7 +69,9 @@ test("model picker keeps independent filters, aggregates Windows and WSL by dura
   const states={Windows:sample("Windows"),WSL:sample("WSL")};
   const source=fs.readFileSync(path.join(__dirname,"../src/mods/shared/tps-report/main.js"),"utf8")
     .replace(/^import .*$/gm,"").replace("export default class","class")+"\nTpsReport";
-  const Report=vm.runInNewContext(source,{View:class{},theme:()=>({}),appWindow:()=>({platform:"windows"}),
+  const prefs=fs.readFileSync(path.join(__dirname,"../src/mods/common/harnesses.js"),"utf8")
+    .replace(/^import .*$/gm,"").replace(/^export /gm,"");
+  const Report=vm.runInNewContext(prefs+"\n"+source,{View:class{},theme:()=>({}),appWindow:()=>({platform:"windows"}),
     shared:key=>states[key.split(".").at(-1)],h_flex:element,v_flex:element,div:element,
     Button:{new:element},Popup:{new:element},Select:{new:element}});
   const view=new Report(),cx={notify(){},focus_handle:()=>({focus(){}})};
@@ -66,4 +95,12 @@ test("model picker keeps independent filters, aggregates Windows and WSL by dura
   click("filter-전체");assert.ok(text.includes("1–10 / 600턴"));
   click("filter-Codex");assert.ok(text.includes("1–2 / 2턴"));
   click("tps-model");click("tps-model-0");assert.ok(text.includes("1–10 / 200턴"));
+  states.harnesses=["agy","claude"];draw();
+  assert.equal(view.provider,"전체");
+  assert.ok(text.includes("전체 400") && !controls.has("filter-Codex"));
+  states.harnesses=["agy"];draw();
+  assert.ok(!controls.has("filter-전체") && !controls.has("filter-Claude Code"));
+  assert.equal(view.provider,"agy");
+  assert.equal(controls.get("tps-model").disabled,false);
+  assert.ok(text.includes("1–2 / 2턴"));
 });

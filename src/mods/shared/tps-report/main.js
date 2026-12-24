@@ -1,8 +1,8 @@
 import { View, div } from "gpui-kit";
 import { Button, Select, Popup, h_flex, v_flex } from "gpui-base";
 import { shared, theme, props, closeOverlay, window as appWindow } from "herdr";
+import { enabledHarnesses, harnessNames } from "./harnesses.js";
 
-const providers = ["Codex", "Claude Code", "agy"];
 const pageSize = 10;
 const formulaTooltip = "TPS = 출력 토큰 ÷ 소요 시간 (도구 실행·대기 포함)\nClaude 서브는 완료된 실행 하나를 한 건으로 세며, 첫 대화 기록부터 마지막 기록까지 측정합니다.\n최근 7일 평균은 총 출력 토큰 ÷ 각 실행의 소요 시간 합계입니다.";
 const collectionTooltip = "1분마다 자동 갱신 · 환경당 선택한 CLI 또는 모델의 최근 100턴 표시";
@@ -151,12 +151,18 @@ export default class TpsReport extends View {
 
   render() {
     const t = theme();
+    const providers=enabledHarnesses().map(id=>harnessNames[id]);
+    const filters=providers.length===1 ? providers : ["전체", ...providers];
+    if (!filters.includes(this.provider)) {
+      this.provider=filters[0]; this.open=false; this.page=0;
+    }
     const hosts = appWindow()?.platform === "macos" ? ["Mac"] : (shared("herdr.turn-tps.hosts") || ["Windows", "WSL"]);
     const states = hosts.map(host => ({ host, ...(shared("herdr.turn-tps." + host) || {}) }));
     const models=[...new Set(states.flatMap(s=>s.totals || []).filter(r=>r.provider===this.provider && r.model)
       .map(r=>r.model))].sort();
     const model=models.includes(this.models[this.provider])?this.models[this.provider]:null;
-    const history = states.flatMap(s => (s.rows || []).map(r => ({ ...r, host: s.host })));
+    const history = states.flatMap(s => (s.rows || []).filter(r=>providers.includes(r.provider))
+      .map(r => ({ ...r, host: s.host })));
     const allRows = history.filter(r => !r.position || r.position<=100);
     const rowsFor = p => {
       if (p==="전체") return allRows;
@@ -194,7 +200,7 @@ export default class TpsReport extends View {
       .child(h_flex().h(30).items_center().justify_between()
         .child(h_flex().items_center().gap(8)
           .child(h_flex().px(3).py(3).rounded(6).bg(t.surface).gap(2)
-            .children(["전체", ...providers].map(p => {
+            .children(filters.map(p => {
               const active = this.provider === p;
               const title = p + " " + count(rowsFor(p).length);
               return Button.new("filter-" + p).h(24).px(9).rounded(4).text_size(11.5)

@@ -4,7 +4,7 @@ const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs"), path=require("node:path"), vm=require("node:vm");
 
-function fixture() {
+function fixture(selection) {
   const buttons=new Map(), events=[];
   function element(id) {
     const state={};
@@ -25,6 +25,8 @@ function fixture() {
       .replace(/^import .*$/gm,"").replace(/^export /gm,"");
     return vm.runInNewContext(code+"\n({"+exports+"})",ui);
   }
+  ui.shared=()=>selection;
+  Object.assign(ui,load("../common/harnesses.js","enabledHarnesses"));
   const toolbar=load("role-launcher/toolbar.js","renderToolbar,density,quotaInfo,refreshHostQuota,openQuotaLogin");
   const {takeoverDialog}=load("role-model-settings/takeover.js","takeoverDialog");
   const view={modelInfo:()=>({model:"test",display:"Test"}),quotaInfo:n=>toolbar.quotaInfo(n,"WSL",{},10),
@@ -34,6 +36,23 @@ function fixture() {
   const click=id=>buttons.get(id).on_click({},{notify(){}});
   return {toolbar,view,buttons,click,events,takeoverDialog,roles};
 }
+
+test("hidden harnesses have no quota requests or login rows",async()=>{
+  const {toolbar,view,buttons,roles}=fixture(["codex"]);
+  view.quota={};
+  const reads=[], draws=[], tasks=[];
+  const cx={notify(){},spawn:fn=>tasks.push(fn(cx))};
+  toolbar.refreshHostQuota(view,cx,"Windows",async name=>{
+    reads.push(name);return {code:0,stdout:'{"Codex":{"status":"login_required"}}'};
+  });
+  await Promise.all(tasks);
+  view.quotaInfo=n=>{draws.push(n);return toolbar.quotaInfo(n,"Windows",view.quota.Windows,0);};
+  toolbar.renderToolbar(view,roles,{folder:"work"});
+  assert.deepEqual(reads,["Codex"]);
+  assert.deepEqual(draws,["Codex"]);
+  assert.ok(buttons.has("quota-codex-login"));
+  assert.ok(!buttons.has("quota-agy-login"));
+});
 
 test("width changes retain the five roles, resume, takeover and utilities",()=>{
   const {toolbar,view,buttons,click,events,roles}=fixture();

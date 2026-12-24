@@ -1,5 +1,6 @@
 import { View, div } from "gpui-kit";
 import { settingsTabs, refreshUpdate, updatesDialog, refreshHarnesses, harnessDialog } from "./updates.js";
+import { enabledHarnesses, modelArgs, modelEnabled, readSelectedModels } from "./harnesses.js";
 import { takeoverDialog } from "./takeover.js";
 import { Button, Select, Popup, h_flex, v_flex } from "gpui-base";
 import { exec, theme, props, closeOverlay, setShared, notify, nextCommand, window } from "herdr";
@@ -12,7 +13,6 @@ function runModels(args, timeout, tool="herdr-role-models") {
 }
 const ORDER = ["main", "code", "planner", "architect", "reviewer"];
 const LABELS = {main:"메인", code:"구현", planner:"플래닝", architect:"아키텍처", reviewer:"리뷰"};
-const DEFAULTS = {main:"claude-opus-5-5", code:"claude-opus-5-5", planner:"claude-fable-5-2", architect:"gpt-6-astra", reviewer:"gpt-6-astra"};
 const CATALOG = [
   // Offline choices for a first run.
   // https://platform.claude.com/docs/en/models/overview
@@ -152,24 +152,30 @@ export default class ModelSettings extends View {
   }
 
   load(cx) {
+    const preserve=this.selectionChanged && this.snapshot;
+    this.selectionChanged=false;
+    const request=this.request=(this.request || 0)+1;
     this.modelsStarted=true;
     this.loading = true; this.error = ""; cx.notify();
     cx.spawn(async cx => {
       try {
-        const r = await runModels(["list"], 10000);
+        const r = await runModels(modelArgs("list"), 10000);
+        if (request!==this.request) return;
         if(r.code !== 0) throw new Error(r.stderr.trim() || "설정을 읽지 못했습니다.");
-        this.snapshot = JSON.parse(r.stdout);
+        const snapshot = JSON.parse(r.stdout);
+        if (preserve && snapshot.revision!==this.snapshot.revision) throw Error("모델 설정이 변경되었습니다. 다시 읽어주세요.");
+        this.snapshot = snapshot;
         for(const role of this.snapshot.roles) {
+          if (preserve && modelEnabled(this.models[role.id])) continue;
           this.models[role.id] = role.model;
           this.efforts[role.id] = role.effort || "default";
         }
         setShared("role-launcher.models", this.snapshot);
-        this.catalogNote = "Codex 조회 실패 · 이전 목록 표시";
-        try {
-          this.catalogNote = (await Promise.all([this.readCodex().catch(()=>"Codex 조회 실패"), this.readAgy().catch(()=>"agy 조회 불가")])).join(" / ");
-        } catch (_) { /* Keep the offline catalog and its status. */ }
-      } catch(e) { this.error = String(e.message || e); }
-      finally { this.loading = false; cx.notify(); }
+        this.catalogNote = "모델 목록을 확인하는 중…";
+        const results=await readSelectedModels(this);
+        if (request===this.request) this.catalogNote=results.join(" / ");
+      } catch(e) { if (request===this.request) this.error = String(e.message || e); }
+      finally { if (request===this.request) { this.loading = false; cx.notify(); } }
     });
   }
 
@@ -227,11 +233,8 @@ export default class ModelSettings extends View {
     cx.spawn(async cx=>{
       try {
         const previous = this.catalog.map(row=>row.id);
-        const results = await Promise.all([
-          this.readClaude().catch(()=>"Claude 조회 실패 · 이전 목록"),
-          this.readCodex().catch(()=>"Codex 조회 실패 · 이전 목록"),
-          this.readAgy().catch(()=>"agy 조회 실패 · 이전 목록")
-        ]);
+        const results = await readSelectedModels(this,true);
+        if (this.selectionChanged || this.loading) return;
         localStorage.setItem(STORE,JSON.stringify(this.catalog.map(row=>row.id)));
         const changed = this.catalog.filter(row=>!previous.includes(row.id)).length;
         this.catalogNote = results.join("  /  ")+(changed ? "  ·  "+changed+"개 변경" : "");
@@ -242,6 +245,9 @@ export default class ModelSettings extends View {
   save(cx) {
     if(this.loading || this.saving || this.refreshing || !this.snapshot) return;
     if(this.mode==="once") {
+      if (!modelEnabled(this.models.main)) {
+        this.error="이번에 사용할 모델을 선택하세요."; cx.notify(); return;
+      }
       this.submitPick(this.models.main,this.efforts.main,cx);
       return;
     }
@@ -255,7 +261,7 @@ export default class ModelSettings extends View {
     this.saving = true; this.error = ""; cx.notify();
     cx.spawn(async cx => {
       try {
-        const r = await runModels(["save", "--payload", JSON.stringify({revision:this.snapshot.revision,models,efforts:this.efforts})], 35000);
+        const r = await runModels([...modelArgs("save"), "--payload", JSON.stringify({revision:this.snapshot.revision,models,efforts:this.efforts})], 35000);
         if(r.code !== 0) throw new Error(r.stderr.trim() || "모델 설정을 저장하지 못했습니다.");
         this.snapshot = JSON.parse(r.stdout);
         setShared("role-launcher.models", this.snapshot);
@@ -292,8 +298,10 @@ export default class ModelSettings extends View {
   }
 
   options(key) {
-    if (!key.startsWith("effort-")) return this.catalog.concat(this.agyModels());
+    const ids=enabledHarnesses();
+    if (!key.startsWith("effort-")) return this.catalog.concat(this.agyModels()).filter(row=>modelEnabled(row.id,ids));
     const role = key.slice(7), model = this.models[role];
+    if (!modelEnabled(model,ids)) return [];
     const levels = this.levels(model);
     const saved = this.snapshot?.roles.find(row=>row.id===role && row.model===model);
     if (saved?.effort && !levels.includes(saved.effort)) levels.push(saved.effort);
@@ -301,7 +309,7 @@ export default class ModelSettings extends View {
   }
 
   setOpen(id, open, cx) {
-    if(this.loading || this.saving || this.refreshing || !this.snapshot) return;
+    if(this.loading || this.saving || this.refreshing || !this.snapshot || !this.options(id).length) return;
     if(open) {
       this.openRole = id;
       this.highlight = Math.max(0,this.options(id).findIndex(option=>option.id===this.value(id)));
@@ -330,13 +338,15 @@ export default class ModelSettings extends View {
     const value=this.value(id), options=this.options(id), current=options.find(option=>option.id===value);
     const existing=this.snapshot?.roles.find(role=>role.id===id && role.model===this.models[id]);
     const opened=this.openRole===id;
+    const hidden=this.models[role] && !modelEnabled(this.models[role]);
+    const placeholder=effort?"—":this.mode==="once"?"모델 선택":"기존 설정 유지";
     const trigger=Button.new(`model-${id}`).track_focus(this.triggers[id]).tab_index(0)
       .w_full().h(40).px(12).rounded(5).border_1().border_color(opened?t.accent:t.input)
-      .bg(t.background).text_color(t.foreground).disabled(busy || !this.snapshot)
+      .bg(t.background).text_color(t.foreground).disabled(busy || !this.snapshot || !options.length)
       .hover(s=>s.bg(t.hover)).focus(s=>s.border_color(t.accent))
       .on_click((_e,cx)=>this.setOpen(id,!opened,cx))
       .child(h_flex().w_full().items_center().justify_between()
-        .child(div().text_size(12.5).child(current?.label || existing?.display || value || (this.loading?"불러오는 중…":"모델 선택")))
+        .child(div().text_size(12.5).child(hidden?placeholder:current?.label || existing?.display || value || (this.loading?"불러오는 중…":"모델 선택")))
         .child(div().text_size(11).text_color(t.muted).child("▾")));
     const list=v_flex().id(`options-${id}`).role("list_box").track_focus(this.lists[id])
       .max_h(320).overflow_y_scroll().w(effort?148:330).p(4).gap(2).rounded(5).border_1().border_color(t.border).bg(t.popover).text_color(t.foreground)
@@ -363,7 +373,7 @@ export default class ModelSettings extends View {
           .child(div().text_size(12.5).font_semibold().child(option.label))
           .when(!effort,el=>el.child(div().text_size(10.5).text_color(t.muted).child(option.id))))
         .when(!effort,el=>el.child(div().text_size(11).text_color(t.muted).child(option.provider)))]));
-    return Select.new(`select-${id}`).flex_1().min_w(0).open(opened).disabled(busy || !this.snapshot)
+    return Select.new(`select-${id}`).flex_1().min_w(0).open(opened).disabled(busy || !this.snapshot || !options.length)
       .accessibility_label(`${LABELS[role]} ${effort?"추론 레벨":"모델"}`).track_focus(this.triggers[id]).content_focus_handle(this.lists[id])
       .on_open_change((open,cx)=>this.setOpen(id,open,cx))
       .on_confirm((_e,cx)=>this.choose(id,options[this.highlight],cx))
@@ -405,7 +415,7 @@ export default class ModelSettings extends View {
         .child(div().w(82).child("역할")).child(div().flex_1().child("모델")).child(div().w(142).child("추론 레벨")))
       .child(v_flex().gap(10).children((once?["main"]:ORDER).map(id=>{
         const value=this.models[id]??"";
-        const provider=value.startsWith("claude-")?"Claude Code":value.startsWith("gpt-")?"Codex":value.startsWith("gemini-")?"agy":"";
+        const provider=!modelEnabled(value)?"":value.startsWith("claude-")?"Claude Code":value.startsWith("gpt-")?"Codex":"agy";
         return h_flex().gap(12).items_center()
           .child(v_flex().w(82).flex_none().gap(2).child(div().text_size(12.5).font_semibold().child(LABELS[id]))
             .child(div().text_size(10.5).text_color(t.muted).child(provider)))
@@ -419,9 +429,10 @@ export default class ModelSettings extends View {
       .when(Boolean(this.error),el=>el.child(div().text_size(12).text_color(t.blocked).child(this.error)))
       .child(h_flex().gap(8).items_center()
         .when(!once,el=>el.child(button("model-defaults","기본값 선택",(_e,cx)=>{
-          this.models={...DEFAULTS}; this.efforts=Object.fromEntries(ORDER.map(role=>[role,"default"]));
-          for(const [role,family] of Object.entries({main:"opus",code:"opus",planner:"fable",architect:"astra",reviewer:"astra"}))
-            this.models[role]=this.catalog.find(row=>row.family===family).id;
+          for(const [role,family] of Object.entries({main:"opus",code:"opus",planner:"fable",architect:"astra",reviewer:"astra"})) {
+            const row=this.options(role).find(row=>row.family===family);
+            if (row) { this.models[role]=row.id; this.efforts[role]="default"; }
+          }
           this.openRole=null;this.error="";cx.notify();
         })))
         .child(div().flex_1())

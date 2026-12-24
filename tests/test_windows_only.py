@@ -44,6 +44,7 @@ class WindowsOnly(unittest.TestCase):
             self.assertNotIn("wsl.localhost", (app/"windows-role.cjs").read_text(encoding="utf8"))
             models = [*python, app/"herdr-role-models"]
             snap = json.loads(run(*models, "list"))
+            self.assertEqual(json.loads(run(*models,"list","--skip-claude-cache")),dict(snap,claudeEfforts={}))
             self.assertEqual(len(snap["roles"]), 5)
             payload = dict(revision=snap["revision"], models={r["id"]:r["model"] for r in snap["roles"]},
                            efforts={r["id"]:r["effort"] for r in snap["roles"]})

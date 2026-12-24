@@ -2,6 +2,7 @@ import { div } from "gpui-kit";
 import { Button, h_flex, v_flex } from "gpui-base";
 import { closeOverlay, props } from "herdr";
 import { requestUpdate, updateBadge } from "./update-client.js";
+import { enabledHarnesses, harnessNames, toggleHarness } from "./harnesses.js";
 
 export function refreshUpdate(view, cx, action="status", ...args) {
   if (view.updateBusy) return;
@@ -36,7 +37,7 @@ export function settingsTabs(view,t) {
       view.harnessOpen=id==="harnesses";
       if (view.harnessOpen) refreshHarnesses(view,cx);
       else if (view.updatesOpen) refreshUpdate(view,cx);
-      else if (!view.modelsStarted) view.load(cx);
+      else if (!view.modelsStarted || view.selectionChanged) view.load(cx);
       cx.notify();
     }).child(h_flex().items_center().gap(6).child(title)
       .when(id==="updates" && Boolean(updateBadge()),el=>el.child(div().size(6).rounded_full().bg(t.accent))));
@@ -164,8 +165,6 @@ export function updatesDialog(view,t) {
     .child(settingsTabs(view,t)).child(status).child(footer);
 }
 
-const harnessNames={codex:"Codex",claude:"Claude Code",agy:"agy"};
-
 function managerBusy(view,row) {
   return ["Homebrew","npm","WinGet"].includes(row.method) &&
     view.harnessRows.some(other=>other!==row && other.pending==="update" && other.method===row.method);
@@ -175,12 +174,12 @@ function canUpdate(view,row) {
   return row.token && !row.pending && !["current","ahead"].includes(row.status) && !managerBusy(view,row);
 }
 
-export function refreshHarnesses(view,cx,row=null) {
-  if (row ? !canUpdate(view,row) : view.harnessBusy) return;
+export function refreshHarnesses(view,cx,row=null,keep=false) {
+  if (row ? !canUpdate(view,row) : view.harnessBusy && !keep) return;
   const host=view.harnessHost;
-  if (!row) view.harnessRows=Object.entries(harnessNames).map(([id,name])=>({id,name,pending:"check"}));
-  view.harnessBusy=true;
-  for (const item of row?[row]:view.harnessRows) {
+  if (!row) view.harnessRows=enabledHarnesses().map(id=>
+    (keep && view.harnessRows?.find(item=>item.id===id)) || {id,name:harnessNames[id],pending:"new"});
+  for (const item of row?[row]:view.harnessRows.filter(r=>r.pending==="new")) {
     item.pending=row?"update":"check";
     item.message="";
     item.failed=false;
@@ -208,6 +207,7 @@ export function refreshHarnesses(view,cx,row=null) {
       }
     });
   }
+  view.harnessBusy=view.harnessRows.some(r=>r.pending);
   cx.notify();
 }
 
@@ -250,12 +250,28 @@ export function harnessDialog(view,t) {
   }
   const rows=view.harnessRows || [];
   const count=rows.filter(r=>r.pending==="update").length;
+  const selected=enabledHarnesses();
+  const choices=Object.entries(harnessNames).map(([id,name])=>{
+    const on=selected.includes(id), last=on && selected.length===1;
+    return action("use-"+id,(on?"✓  ":"")+name,cx=>{
+      if (last || count) return;
+      toggleHarness(id);
+      view.selectionChanged=true;
+      refreshHarnesses(view,cx,null,true);
+    },last || count>0).accessibility_label(name+(on?" 사용 중":" 사용 안 함"))
+      .tooltip(last?"하네스를 한 개 이상 선택하세요.":name+(on?" 숨기기":" 사용하기"))
+      .when(on,el=>el.bg(t.selected).text_color(t.accent));
+  });
   const message=count?count+"개 업데이트 중 · 같은 패키지 관리자는 한 번에 하나씩 실행합니다."
     :busy?"설치 버전과 배포 버전을 비교하고 있습니다…"
     :rows.some(r=>r.status==="unknown")?"조회하지 못한 버전은 다시 확인하거나 직접 업데이트할 수 있습니다."
     :"선택한 환경의 CLI만 업데이트합니다. 실행 중인 세션은 그대로 유지됩니다.";
   return v_flex().size_full().p(20).gap(14).bg(t.popover).text_color(t.foreground).text_size(12.5)
     .child(settingsTabs(view,t))
+    .child(h_flex().flex_none().gap(7).items_center()
+      .child(div().font_semibold().child("사용할 하네스")).children(choices))
+    .child(div().text_size(11.5).text_color(t.muted).child(
+      (view.distro?"Windows와 WSL 공통 · ":"")+"한도, TPS, 모델 목록에 바로 적용됩니다. 저장된 역할은 유지됩니다."))
     .child(h_flex().gap(7).items_center()
       .when(!view.distro,el=>el.child(div().font_semibold().child(view.platform==="windows"?"Windows":"macOS")))
       .when(Boolean(view.distro),el=>el.child(switchHost("desktop","Windows")).child(switchHost("wsl","WSL · "+view.distro)))
