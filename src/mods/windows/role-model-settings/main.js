@@ -2,6 +2,7 @@ import { View, div } from "gpui-kit";
 import { settingsTabs, refreshUpdate, updatesDialog, refreshHarnesses, harnessDialog } from "./updates.js";
 import { enabledHarnesses, modelArgs, modelEnabled, readSelectedModels } from "./harnesses.js";
 import { takeoverDialog } from "./takeover.js";
+import { syncAction, syncDialog } from "./sync.js";
 import { Button, Select, Popup, h_flex, v_flex } from "gpui-base";
 import { exec, theme, props, closeOverlay, setShared, notify, nextCommand, window } from "herdr";
 
@@ -79,10 +80,16 @@ export default class ModelSettings extends View {
     cx.spawn(async cx => {
       for (;;) {
         const command = await nextCommand();
+        if (this.syncBusy) continue;
         if (!this.mode && !this.saving && !this.harnessBusy && (command==="harnesses" || command==="updates")) {
+          this.syncOpen=false;
           this.openRole=null; this.harnessOpen=command==="harnesses"; this.updatesOpen=!this.harnessOpen;
           if (this.harnessOpen) refreshHarnesses(this,cx);
           else refreshUpdate(this,cx);
+          continue;
+        }
+        if (this.syncOpen) {
+          if (command==="refresh") syncAction(this,cx,"refresh");
           continue;
         }
         if (this.harnessOpen) {
@@ -149,6 +156,12 @@ export default class ModelSettings extends View {
       } catch(e) { this.error=String(e.message || e); }
       finally {this.loading=false;cx.notify();}
     });
+  }
+
+  openSync(cx) { syncAction(this,cx); }
+
+  syncModels(args) {
+    return runModels(args,45000);
   }
 
   load(cx) {
@@ -402,6 +415,7 @@ export default class ModelSettings extends View {
               .child(div().min_w(0).flex_1().truncate().text_size(12).child(row.title))
               .child(div().text_size(11).text_color(t.muted).child(row.date))))));
     }
+    if (this.syncOpen) return syncDialog(this,t);
     if (this.harnessOpen) return harnessDialog(this,t);
     if (this.updatesOpen) return updatesDialog(this,t);
     const once=this.mode==="once";
