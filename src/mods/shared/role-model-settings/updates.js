@@ -27,26 +27,23 @@ export function refreshUpdate(view, cx, action="status", ...args) {
 
 export function settingsTabs(view,t) {
   const tab=(id,title,active)=>Button.new("settings-"+id).h(34).px(13).rounded(5)
-    .text_size(13).text_color(active?t.foreground:t.muted).disabled(Boolean(view.saving || view.harnessBusy || view.syncBusy))
+    .text_size(13).text_color(active?t.foreground:t.muted).disabled(Boolean(view.saving || view.harnessBusy))
     .when(active,el=>el.bg(t.selected)).hover(el=>el.bg(t.hover))
     .on_click((_e,cx)=>{
-      if (active || view.saving || view.harnessBusy || view.syncBusy) return;
+      if (active || view.saving || view.harnessBusy) return;
       view.openRole=null;
       view.confirmUpdate=null;
       view.updatesOpen=id==="updates";
       view.harnessOpen=id==="harnesses";
-      view.syncOpen=id==="sync";
-      if (view.syncOpen) view.openSync(cx);
-      else if (view.harnessOpen) refreshHarnesses(view,cx);
+      if (view.harnessOpen) refreshHarnesses(view,cx);
       else if (view.updatesOpen) refreshUpdate(view,cx);
       else if (!view.modelsStarted || view.selectionChanged) view.load(cx);
       cx.notify();
     }).child(h_flex().items_center().gap(6).child(title)
       .when(id==="updates" && Boolean(updateBadge()),el=>el.child(div().size(6).rounded_full().bg(t.accent))));
   return h_flex().items_center().gap(3)
-    .child(tab("models","역할별 모델",!view.updatesOpen && !view.harnessOpen && !view.syncOpen))
+    .child(tab("models","역할별 모델",!view.updatesOpen && !view.harnessOpen))
     .child(tab("harnesses","하네스",view.harnessOpen))
-    .child(tab("sync","동기화",view.syncOpen))
     .child(tab("updates","업데이트",view.updatesOpen));
 }
 

@@ -18,7 +18,7 @@ MODS = {
     "macos": ("role-launcher", "role-model-settings", "tps-report", "math-view", "mermaid-view"),
     "windows": ("role-launcher", "role-model-settings", "wsl-home-tabs", "wsl-home-spaces", "wsl-home-menu", "tps-report", "mermaid-view"),
 }
-SHARED_UI = {"role-launcher": ("toolbar.js",), "role-model-settings": ("takeover.js", "updates.js", "sync.js")}
+SHARED_UI = {"role-launcher": ("toolbar.js",), "role-model-settings": ("takeover.js", "updates.js")}
 
 
 def executable(name):

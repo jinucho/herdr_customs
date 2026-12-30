@@ -18,14 +18,8 @@ export function toggleHarness(id) {
   const enable = !current.includes(id);
   const next = enable ? [...current,id] : current.filter(item => item !== id);
   if (!next.length) return;
-  setHarnesses(next);
-}
-
-export function setHarnesses(ids) {
-  const current=enabledHarnesses();
-  if (!ids.length || ids.some(id=>!Object.hasOwn(harnessNames,id))) throw Error("하네스 선택을 확인하세요.");
-  setShared(key,ids);
-  if (ids.some(id=>!current.includes(id))) run("role-launcher.harness-enabled");
+  setShared(key,next);
+  if (enable) run("role-launcher.harness-enabled");
 }
 
 export function modelEnabled(model, ids=enabledHarnesses()) {

@@ -15,6 +15,44 @@ function fixture(t) {
   return {cwd,store:path.join(root,"state","delegations"),id:"a1234"};
 }
 
+test("Windows prefers MXC only when supported and keeps role boundaries on resume and delegation",t=>{
+  const req=fixture(t);
+  const source=fs.readFileSync(require.resolve("../src/bin/herdr-policy.cjs"),"utf8");
+  const mod={exports:{}};
+  const probes=[];
+  let result={status:0,stdout:"prefer_mxc     under development    true\r\n"};
+  function spawnSync(exe,args,options){
+    if(args[0]==="sandbox")return {status:0,stdout:"--permission-profile"};
+    assert.deepEqual(Array.from(args),["--enable","prefer_mxc","features","list"]);
+    assert.ok(options.windowsHide && options.timeout);
+    probes.push(exe);
+    return result;
+  }
+  const load=id=>id==="node:child_process"?{spawnSync}:require(id);
+  load.resolve=id=>require.resolve("../src/bin/"+path.basename(id));
+  const proc={platform:"win32",env:{SystemRoot:req.cwd},execPath:process.execPath,argv:[]};
+  require("node:vm").runInNewContext(source,{module:mod,require:load,process:proc,__dirname:path.resolve(__dirname,"../src/bin")});
+  const launch=(role,argv,opts={})=>mod.exports.launchPolicy({...req,role,argv,codex:"codex.exe",...opts}).argv;
+  for(const role of ["main","code","reviewer"]) {
+    const args=launch(role,["codex.exe","resume","session","task"],{hasTask:true});
+    const pos=args.indexOf("prefer_mxc");
+    assert.ok(pos>0 && args[pos-1]==="--enable" && pos<args.indexOf("resume"));
+    assert.equal(args.at(-1),"task");
+    assert.equal(args.includes("--approve-for-me"),role!=="reviewer");
+    assert.equal(args.includes('default_permissions="herdr-verify"'),role==="reviewer");
+    assert.ok(!args.includes("--add-dir"));
+  }
+  assert.ok(launch("main",["codex.exe"]).includes("prefer_mxc"));
+  assert.ok(launch("planner",["claude.exe"]).includes("prefer_mxc"));
+  assert.ok(!launch("code",["claude.exe"]).includes("prefer_mxc"));
+  assert.ok(!launch("code",["codex.exe"],{materialize:false}).includes("prefer_mxc"));
+  assert.deepEqual(probes,Array(5).fill("codex.exe"));
+  for(result of [{status:1},{status:null},{status:0,stdout:"other stable true"},{status:0,stdout:"prefer_mxc stable false"}]){
+    const args=launch("main",["codex.exe"]);
+    assert.ok(!args.includes("prefer_mxc") && args.includes("--approve-for-me"));
+  }
+});
+
 test("fresh, delegated and resumed sessions resolve policy from role and host",t=>{
   const req=fixture(t);
   for(const provider of ["claude","codex","agy"]) for(const role of ["main","code","planner","architect","reviewer"]) {
@@ -265,6 +303,7 @@ test("Windows role adapter passes the resolved command and environment to the na
       return {on(){},unref(){}};
     };
     cp.spawnSync=(exe,argv,opts)=>{
+      if(argv[0]==="--enable" && argv[1]==="prefer_mxc")return {status:0,stdout:"prefer_mxc stable true"};
       if(argv[0]==="sandbox" && argv[1]==="--help") return {status:0,stdout:"--permission-profile"};
       console.log(JSON.stringify({exe,argv,cwd:opts.cwd,source:opts.env.HERDR_SOURCE_DIR,monitor}));
       return {status:0};

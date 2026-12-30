@@ -117,6 +117,18 @@ function workPaths(source,role,id,store) {
     ledger:store || path.join(base,"delegations"),handoffs:path.join(base,"handoffs")};
 }
 
+// Separate Codex homes can repeatedly provision the same legacy Windows
+// sandbox accounts. Prefer native isolation when both CLI and policy allow it.
+// Probe the actual CLI, leaving older versions and non-Windows hosts alone.
+function windowsSandboxFlags(exe, materialize) {
+  if (process.platform!=="win32" || !materialize) return [];
+  const flags=["--enable","prefer_mxc"];
+  const probe=spawnSync(exe,[...flags,"features","list"],{
+    windowsHide:true, timeout:4000, encoding:"utf8", stdio:["ignore","pipe","ignore"]
+  });
+  return probe.status===0 && /^prefer_mxc[ \t]+.*\btrue[ \t]*\r?$/m.test(probe.stdout) ? flags : [];
+}
+
 function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasTask=false, takeover, nativeId, hc}) {
   const provider = path.basename(argv[0]).toLowerCase().replace(/\.exe$/, "");
   if (!roles.includes(role) || !["claude","codex","agy"].includes(provider)) throw Error("Unknown Herdr role or CLI");
@@ -204,6 +216,7 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
         : writes.flatMap(dir => ["--add-dir",dir]);
       flags = ["--approve-for-me",...roots];
     }
+    flags.unshift(...windowsSandboxFlags(argv[0],materialize));
     for (const [key,value] of Object.entries(env)) flags.push("-c","shell_environment_policy.set."+key+"="+quote(value));
     const prefix = "shell_environment_policy.include_only=";
     for (let i=0;i<args.length;i++) if (args[i].startsWith(prefix)) {
@@ -268,7 +281,8 @@ function launchPolicy({role, argv, cwd, codex, store, id, materialize=true, hasT
       // interactive provider a console inside that boundary.
       const consoleHost = process.platform === "win32" ?
         [path.join(process.env.SystemRoot,"System32/conhost.exe"),"--headless","--"] : [];
-      return {env,cwd:source,argv:[codex || "codex","sandbox","--include-managed-config","-P","herdr-host",...profile("herdr-host",allowed),
+      return {env,cwd:source,argv:[codex || "codex","sandbox",...windowsSandboxFlags(codex || "codex",materialize),
+        "--include-managed-config","-P","herdr-host",...profile("herdr-host",allowed),
         "--",...consoleHost,argv[0],...flags,...args,...tail]};
     }
   }
